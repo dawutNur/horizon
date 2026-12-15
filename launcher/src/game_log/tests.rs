@@ -140,7 +140,8 @@ fn ascii_ci_search_agrees_with_naive_window_scan() {
             "haystack={haystack:?} needle={needle:?}"
         );
     }
-    // A needle past the stack table still agrees with the oracle.
+    // A 600-byte needle (past any fixed-size tier) still agrees with the oracle,
+    // hit and miss: planted case-flipped in a haystack, and unplanted.
     let haystack: Vec<u8> = (0..2_000)
         .map(|_| alphabet[next() % alphabet.len()])
         .collect();
@@ -151,6 +152,44 @@ fn ascii_ci_search_agrees_with_naive_window_scan() {
         contains_ascii_ci(&haystack, &needle),
         naive(&haystack, &needle),
         "long needle"
+    );
+    let mut planted = haystack.clone();
+    let flipped: Vec<u8> = needle
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| {
+            if i % 2 == 0 {
+                b.to_ascii_lowercase()
+            } else {
+                b.to_ascii_uppercase()
+            }
+        })
+        .collect();
+    planted[700..700 + flipped.len()].copy_from_slice(&flipped);
+    assert!(contains_ascii_ci(&planted, &needle), "long needle planted");
+    assert_eq!(
+        contains_ascii_ci(&planted, &needle),
+        naive(&planted, &needle),
+        "long needle planted vs oracle"
+    );
+    // Periodic needles past 512 bytes: the short-period case, hit at the very end
+    // and missed by the last byte.
+    let sea = vec![b'a'; 300_000];
+    let mut needle = vec![b'A'; 599];
+    needle.push(b'b');
+    assert!(!contains_ascii_ci(&sea, &needle), "600-byte needle, no b");
+    let mut hit = sea.clone();
+    hit[hit.len() - needle.len()..].copy_from_slice(&needle);
+    assert!(
+        contains_ascii_ci(&hit, &needle),
+        "600-byte needle at the end"
+    );
+    let mut all_a = vec![b'a'; 600];
+    assert!(contains_ascii_ci(&sea[..1_000], &all_a), "600 a's");
+    all_a[599] = b'B';
+    assert!(
+        !contains_ascii_ci(&sea[..1_000], &all_a),
+        "599 a's then b, no b"
     );
     // Adversarial long line: every window almost matches a 255-byte needle
     // (`a`*254 + `b` against a sea of `a`), the old scan's worst case.

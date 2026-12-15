@@ -42,11 +42,17 @@ pub fn matches(line: &str, search: &str) -> bool {
 /// Whether `haystack` contains `needle`, ASCII case aside. `needle` is a search word, never
 /// empty.
 ///
-/// Knuth-Morris-Pratt over ASCII-lowercased bytes: O(haystack + needle) even when every
-/// window almost matches (a window scan is O(haystack * needle) there). The failure table
-/// lives on the stack for needles up to `STACK_NEEDLE` bytes, which covers typed search
-/// words, so the ASCII path stays allocation-free; only a longer word takes a
-/// needle-sized heap table.
+/// The Two-Way algorithm (Crochemore & Perrin, 1991) over ASCII-lowercased bytes:
+/// O(haystack + needle) time and O(1) extra space for every needle length, so the ASCII
+/// path never allocates, however long the search word is (a window scan is
+/// O(haystack * needle) when every window almost matches). It splits the needle at a
+/// critical factorization into a left and a right half, scans for the right half first,
+/// and shifts by amounts justified by that factorization's period; the short-period case
+/// also remembers how much of the needle the last shift already matched. A 64-bit
+/// fingerprint of the needle's bytes skips windows whose last byte cannot occur in the
+/// needle at all. All comparisons are case-insensitive on the underlying bytes, which is
+/// an equivalence relation, so the algorithm behaves exactly as it would on lowercased
+/// copies of both inputs.
 fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
@@ -55,54 +61,133 @@ fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
         return false;
     }
     if needle.len() == 1 {
-        let wanted = needle[0].to_ascii_lowercase();
-        return haystack.iter().any(|&b| b.to_ascii_lowercase() == wanted);
+        return haystack.iter().any(|&b| b.eq_ignore_ascii_case(&needle[0]));
     }
-    // Small words take a small table, so a typical search does not zero the full buffer.
-    if needle.len() <= 32 {
-        let mut pi = [0usize; 32];
-        return kmp_contains_ascii_ci(haystack, needle, &mut pi[..needle.len()]);
-    }
-    const STACK_NEEDLE: usize = 512;
-    if needle.len() <= STACK_NEEDLE {
-        let mut pi = [0usize; STACK_NEEDLE];
-        kmp_contains_ascii_ci(haystack, needle, &mut pi[..needle.len()])
+    // Preprocess: the later of the two maximal-suffix cuts is a critical factorization.
+    let (crit_false, period_false) = maximal_suffix_ascii_ci(needle, false);
+    let (crit_true, period_true) = maximal_suffix_ascii_ci(needle, true);
+    let (crit_pos, candidate_period) = if crit_false > crit_true {
+        (crit_false, period_false)
     } else {
-        let mut pi = vec![0usize; needle.len()];
-        kmp_contains_ascii_ci(haystack, needle, &mut pi)
+        (crit_true, period_true)
+    };
+    // Short period (exact) when the left half repeats inside the right half's first
+    // period; otherwise only a lower bound on the period is known and the search keeps
+    // no memory between windows.
+    let short_period = candidate_period + crit_pos <= needle.len()
+        && needle[..crit_pos]
+            .eq_ignore_ascii_case(&needle[candidate_period..candidate_period + crit_pos]);
+    let (period, byteset) = if short_period {
+        (
+            candidate_period,
+            byteset_ascii_ci(&needle[..candidate_period]),
+        )
+    } else {
+        (
+            crit_pos.max(needle.len() - crit_pos) + 1,
+            byteset_ascii_ci(needle),
+        )
+    };
+    let mut position = 0usize;
+    // Index into the needle before which the previous window already matched; only the
+    // short-period case uses it.
+    let mut memory = 0usize;
+    'search: loop {
+        if position + needle.len() > haystack.len() {
+            return false;
+        }
+        let tail = haystack[position + needle.len() - 1];
+        if !byteset_contains_ascii_ci(byteset, tail) {
+            position += needle.len();
+            if short_period {
+                memory = 0;
+            }
+            continue 'search;
+        }
+        // The right half, left to right.
+        let start = if short_period {
+            crit_pos.max(memory)
+        } else {
+            crit_pos
+        };
+        for i in start..needle.len() {
+            if !haystack[position + i].eq_ignore_ascii_case(&needle[i]) {
+                position += i - crit_pos + 1;
+                if short_period {
+                    memory = 0;
+                }
+                continue 'search;
+            }
+        }
+        // The left half, right to left.
+        let start = if short_period { memory } else { 0 };
+        for i in (start..crit_pos).rev() {
+            if !haystack[position + i].eq_ignore_ascii_case(&needle[i]) {
+                position += period;
+                if short_period {
+                    memory = needle.len() - period;
+                }
+                continue 'search;
+            }
+        }
+        return true;
     }
 }
 
-/// KMP scan for [`contains_ascii_ci`]: `pi` is `needle.len()` long and is filled here with,
-/// for each needle prefix, the longest proper prefix that is also a suffix of it.
-fn kmp_contains_ascii_ci(haystack: &[u8], needle: &[u8], pi: &mut [usize]) -> bool {
-    debug_assert_eq!(pi.len(), needle.len());
-    pi[0] = 0;
-    let mut matched = 0usize;
-    for i in 1..needle.len() {
-        while matched > 0 && needle[i].to_ascii_lowercase() != needle[matched].to_ascii_lowercase()
+#[inline]
+fn lower_ascii(b: u8) -> u8 {
+    b.to_ascii_lowercase()
+}
+
+/// A 64-bit fingerprint: bit `lower(b) & 63` is set for every byte `b` in `bytes`. Lossy
+/// (bytes sharing those six bits collide), so it can only decline to skip a window, never
+/// skip one that could match.
+fn byteset_ascii_ci(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0u64, |a, &b| (1u64 << (lower_ascii(b) & 0x3f)) | a)
+}
+
+#[inline]
+fn byteset_contains_ascii_ci(byteset: u64, byte: u8) -> bool {
+    (byteset >> (lower_ascii(byte) & 0x3f)) & 1 != 0
+}
+
+/// The maximal suffix of `arr` under ASCII-lowercased byte order (`order_greater` picks
+/// the reversed order; both are needed, and the later cut wins). Returns the suffix's
+/// starting index and its period. Runs in O(arr.len()) with O(1) extra space.
+fn maximal_suffix_ascii_ci(arr: &[u8], order_greater: bool) -> (usize, usize) {
+    use std::cmp::Ordering;
+    let mut left = 0usize;
+    let mut right = 1usize;
+    let mut offset = 0usize;
+    let mut period = 1usize;
+    while let Some(&a) = arr.get(right + offset) {
+        // `left` is inbounds whenever `right` is, because `left < right`.
+        let ord = lower_ascii(a).cmp(&lower_ascii(arr[left + offset]));
+        if (ord == Ordering::Less && !order_greater) || (ord == Ordering::Greater && order_greater)
         {
-            matched = pi[matched - 1];
-        }
-        if needle[i].to_ascii_lowercase() == needle[matched].to_ascii_lowercase() {
-            matched += 1;
-        }
-        pi[i] = matched;
-    }
-    let mut matched = 0usize;
-    for &b in haystack {
-        let c = b.to_ascii_lowercase();
-        while matched > 0 && c != needle[matched].to_ascii_lowercase() {
-            matched = pi[matched - 1];
-        }
-        if c == needle[matched].to_ascii_lowercase() {
-            matched += 1;
-            if matched == needle.len() {
-                return true;
+            // This suffix is smaller: skip past everything compared so far.
+            right += offset + 1;
+            offset = 0;
+            period = right - left;
+        } else if ord == Ordering::Equal {
+            // Advance through a repetition of the current period.
+            if offset + 1 == period {
+                right += offset + 1;
+                offset = 0;
+            } else {
+                offset += 1;
             }
+        } else {
+            // This suffix is larger: it becomes the candidate.
+            left = right;
+            right += 1;
+            offset = 0;
+            period = 1;
         }
     }
-    false
+    (left, period)
 }
 
 /// The names to take out of a log: the account names, the offline player name kept in each game
