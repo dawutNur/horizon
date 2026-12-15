@@ -28,6 +28,28 @@ pub trait LevelsBackend {
     #[access(WorldOnly)]
     fn level_has_water_ticket(&self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: server.
+    /// Where a non-player entity of box `size` (`[width, height]`), centred in the portal
+    /// block at `portal_pos`, arrives. Reads loaded state only (in place or parked) without
+    /// opening levels, loading chunks, firing hooks, placing tickets, playing sounds, or
+    /// rebuilding the End platform.
+    ///
+    /// - Nether portal: scaled and border-clamped approximate exit, closest portal within
+    ///   16 blocks into the Nether or 128 out, vanilla's placement and yaw turn (`0` or `90`).
+    /// - End portal: the End's fixed spawn (`Set(90)` yaw, `Turn(0)` pitch), or out of the
+    ///   End the world's shared spawn (`Turn(spawn_yaw)`, `Turn(spawn_pitch)`).
+    /// - End gateway: its stored exit (`Turn(0)`, `Turn(0)`).
+    ///
+    /// Returns [`PortalError::ChunksNotLoaded`] if the destination level is not open or any
+    /// chunk read by the entry rectangle, search radius, exit rectangle, or collision-free
+    /// placement is unloaded.
+    #[access(WorldOnly)]
+    fn level_portal_destination(
+        &self,
+        level: LevelRef,
+        portal_pos: [i32; 3],
+        size: [f64; 2],
+    ) -> Result<PortalExit, PortalError>;
+    /// Side: server.
     /// `ServerLevel.findClosestBiome3d`: search this level's generator for an id or `#tag`.
     /// The result follows vanilla's sampled spiral and vertical order; it is not a search
     /// through edited biome cells. Does not load resident chunks or switch parked levels.
@@ -591,11 +613,9 @@ pub trait LevelsBackend {
         pos: [i32; 3],
         kind: BlockShapeKind,
     ) -> Option<Vec<[f64; 6]>>;
-    /// Side: both.
-    /// Clip an empty-context ray against collider or outline shapes, without fluids.
-    /// None on failed reads, dynamic shapes, invalid rays or traversal limits, and for a ray
-    /// that enters a column the level doesn't hold. On a client, the level it shows or a
-    /// viewed one (`host.level`), each through its own world.
+    /// Side: both. Clip a ray against collider or outline shapes, without fluids, with an
+    /// empty collision context. A miss answers the miss hit; a stale level, a non-finite ray
+    /// or a ray entering an unloaded column answers None. Works on viewed client levels.
     #[access(WorldOnly)]
     fn level_clip(
         &self,
@@ -605,6 +625,20 @@ pub trait LevelsBackend {
         blocks: ClipBlock,
         fluids: ClipFluid,
     ) -> Option<ClipHit>;
+    /// Side: both. Clip a ray against collider or outline shapes, without fluids, under `context`.
+    /// Returns `Hit`, `Miss` (out-of-height cells in loaded columns read as air), `Unloaded { at }`
+    /// at the first unloaded column, or a `ClipError` if the level is stale, coordinates are
+    /// non-finite or shape evaluation fails. Works on viewed client levels.
+    #[access(WorldOnly)]
+    fn level_clip_typed(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+        blocks: ClipBlock,
+        fluids: ClipFluid,
+        context: CollisionContext,
+    ) -> Result<ClipOutcome, ClipError>;
     /// Side: server.
     /// Gameplay's face support in the current or a parked server level, including
     /// live block entities for dynamic shapes. None for stale or closed levels,
@@ -973,6 +1007,32 @@ pub trait LevelsBackend {
     /// conducts. None for a position that isn't loaded, and as for `signal`.
     #[access(WorldOnly)]
     fn level_is_redstone_conductor(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
+    /// Side: server.
+    /// `CollisionGetter.isUnobstructed(state, pos, CollisionContext.empty())`:
+    /// whether no entity that blocks building overlaps the supplied state's
+    /// empty-context collision shape moved to `pos`.
+    ///
+    /// This is the empty-context form of the obstruction test `BlockItem.canPlace`
+    /// runs before placing a block (no entity is excepted, and shapes that depend on
+    /// an entity context use the empty context). The state need not be the block
+    /// stored at `pos`. On a valid server level an empty collision shape returns
+    /// `Ok(true)`. A fake player acting for a mod has no body in the level.
+    ///
+    /// Counts non-removed, non-spectator entities whose `blocksBuilding` is true
+    /// (players, mobs, minecarts, boats, non-marker armor stands, end crystals,
+    /// primed TNT, falling blocks), testing overlap against the shape itself rather
+    /// than only its bounding box. Reads active and parked server levels. Returns
+    /// `Err(LevelReadError::Stale)` for a stale handle and
+    /// `Err(LevelReadError::Unavailable)` on a client, when the state or its
+    /// collision shape cannot be evaluated, or when the overlap join cannot be
+    /// evaluated.
+    #[access(WorldOnly)]
+    fn level_is_unobstructed(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<bool, LevelReadError>;
     /// Side: server.
     /// Generates the chunk `chunk` (`[cx, cz]`) as the level's own generator makes a new one and
     /// returns it as sections, bottom to top over the level's build height, without touching the
@@ -2197,6 +2257,18 @@ pub trait LevelsBackendMut {
     /// End is not in place.
     #[access(WorldOnly)]
     fn level_dragon_fight_reset_spike_crystals(&mut self, level: LevelRef) -> bool;
+    /// Side: server.
+    /// Like [`LevelRef::portal_destination`], and when a nether portal has no existing exit
+    /// within reach, builds one with vanilla's `PortalForcer.createPortal` and fires
+    /// `portal_create` (which cannot veto). Refused with [`PortalError::InTransaction`]
+    /// inside an open world transaction.
+    #[access(WorldOnly)]
+    fn level_find_or_create_portal_exit(
+        &mut self,
+        level: LevelRef,
+        portal_pos: [i32; 3],
+        size: [f64; 2],
+    ) -> Result<PortalExit, PortalError>;
 }
 /// The handles' client writes of the `levels` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

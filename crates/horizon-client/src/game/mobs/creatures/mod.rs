@@ -1162,14 +1162,24 @@ impl Game<'_> {
     }
     /// Highest motion-blocking (no leaves) block + 1 (Heightmap MOTION_BLOCKING_NO_LEAVES).
     pub(super) fn motion_top(&self, x: i32, z: i32) -> i32 {
-        let top = if self.dim == Dim::Nether { 127 } else { 319 };
-        for y in (self.world.bottom_y()..=top).rev() {
-            let f = self.res.facts().get(self.world.block(x, y, z));
+        self.motion_top_in(self.dim, &self.world, x, z)
+    }
+    /// [`Self::motion_top`] in any open level's world (in place or parked).
+    pub(super) fn motion_top_in(
+        &self,
+        dim: Dim,
+        world: &horizon_client::world::World,
+        x: i32,
+        z: i32,
+    ) -> i32 {
+        let top = if dim == Dim::Nether { 127 } else { 319 };
+        for y in (world.bottom_y()..=top).rev() {
+            let f = self.res.facts().get(world.block(x, y, z));
             if (f.full_collision || f.fluid != Fluid::None) && !f.name.ends_with("leaves") {
                 return y + 1;
             }
         }
-        self.world.bottom_y()
+        world.bottom_y()
     }
     /// What the generator finalizes this level's structure mobs with.
     pub(super) fn share_spawn_conditions(&self) {
@@ -2290,6 +2300,7 @@ impl Game<'_> {
                 }
             }
         }
+        self.settle_creaking_hurt(target);
         if hurt {
             self.resolve_player_responsible(target, source);
         }
@@ -6089,6 +6100,7 @@ impl Game<'_> {
                 None,
                 [false; 3],
                 true,
+                false,
             );
             if let Some(m) = game.mobs.iter_mut().find(|m| m.id == id) {
                 m.fall_distance = 0.0;
@@ -6661,14 +6673,16 @@ impl Game<'_> {
                     } else {
                         0.0
                     };
-                    if m.damage_projectile(
+                    let hurt = m.damage_projectile(
                         crate::game::entity::damage_level_of!(self, scoped),
                         amount,
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
                         false,
-                    ) {
+                    );
+                    self.settle_creaking_hurt(id);
+                    if hurt {
                         self.thrown_hurt_mob(p, id, "minecraft:snowball", amount);
                     }
                 } else if let Hit::Entity {
@@ -6699,6 +6713,7 @@ impl Game<'_> {
                                 false,
                             )
                         });
+                        self.settle_creaking_hurt(id);
                         if hurt {
                             self.player_hurt_mob(p, id);
                         }
@@ -6743,14 +6758,16 @@ impl Game<'_> {
                 } = hit
                     && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                 {
-                    if m.damage_projectile(
+                    let hurt = m.damage_projectile(
                         crate::game::entity::damage_level_of!(self, scoped),
                         0.0,
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
                         false,
-                    ) {
+                    );
+                    self.settle_creaking_hurt(id);
+                    if hurt {
                         self.thrown_hurt_mob(p, id, "minecraft:egg", 0.0);
                     }
                 } else if let Hit::Entity {
@@ -6822,14 +6839,16 @@ impl Game<'_> {
                 } = hit
                     && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                 {
-                    if m.damage_projectile(
+                    let hurt = m.damage_projectile(
                         crate::game::entity::damage_level_of!(self, scoped),
                         0.0,
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
                         false,
-                    ) {
+                    );
+                    self.settle_creaking_hurt(id);
+                    if hurt {
                         self.thrown_hurt_mob(p, id, "minecraft:ender_pearl", 0.0);
                     }
                 } else if let Hit::Entity {
@@ -6930,6 +6949,7 @@ impl Game<'_> {
                             }
                             hurt
                         });
+                        self.settle_creaking_hurt(id);
                         if hurt {
                             self.player_hurt_mob(p, id);
                             self.shot_post_attack(
@@ -6987,7 +7007,7 @@ impl Game<'_> {
                             );
                         }
                         Who::Mob(id) => {
-                            if self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                            let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
                                 m.damage_projectile(
                                     crate::game::entity::damage_level_of!(self, scoped),
                                     6.0,
@@ -6996,7 +7016,9 @@ impl Game<'_> {
                                     [p.velocity.x, p.velocity.z],
                                     matches!(p.kind, ProjectileKind::LargeFireball { .. }),
                                 )
-                            }) {
+                            });
+                            self.settle_creaking_hurt(id);
+                            if hurt {
                                 self.player_hurt_mob(p, id);
                             }
                             self.shot_post_attack(
@@ -7098,17 +7120,19 @@ impl Game<'_> {
                     );
                 }
                 Who::Mob(id) => {
-                    if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
-                        && m.damage_projectile(
+                    if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                        let hurt = m.damage_projectile(
                             crate::game::entity::damage_level_of!(self, scoped),
                             1.0,
                             source,
                             aim,
                             [p.velocity.x, p.velocity.z],
                             false,
-                        )
-                    {
-                        self.shot_post_attack(p, who, "minecraft:llama_spit", "minecraft:spit");
+                        );
+                        self.settle_creaking_hurt(id);
+                        if hurt {
+                            self.shot_post_attack(p, who, "minecraft:llama_spit", "minecraft:spit");
+                        }
                     }
                 }
             },
@@ -7142,6 +7166,7 @@ impl Game<'_> {
                     } else {
                         false
                     };
+                    self.settle_creaking_hurt(id);
                     if hurt {
                         // The hurt's teleport (`teleportSomewhere`,
                         // `hitByShulkerBullet`) comes before the levitation.
@@ -8229,6 +8254,13 @@ impl Game<'_> {
             } else if let Some(rest) = self.add_stack_to_inventory(stack) {
                 let at = self.eye_position().unwrap_or(center);
                 self.spawn_item(rest, at, [0.0, 0.0, 0.0], 40);
+            }
+            // The milk bucket is given: a cow, mooshroom or goat was milked.
+            if g == "minecraft:milk_bucket"
+                && let (Some(player), Some(name)) =
+                    (self.lan_acting_uuid, self.lan_acting_name.clone())
+            {
+                self.native_player_milk_entity(player, &name, mob.0 as i32, &mob.1);
             }
         }
         if let Some(stack) = armor_drop {
@@ -11881,6 +11913,8 @@ mod pickable_projectile_tests {
     }
 }
 
+#[cfg(test)]
+mod mob_milk_hook_tests;
 #[cfg(test)]
 mod mob_pearl_hook_tests;
 

@@ -188,7 +188,7 @@ impl Game<'_> {
             items: self.items(),
             recipes: self.recipes(),
             brewing: &self.stations().brewing,
-            banners: &self.stations().banners,
+            banners: self.active_banners(),
             station_recipes: &self.menu_stations().recipes,
             stonecutting: self.recipe_ui.server_properties.stonecutting.as_ref(),
             enchantments: &self.stations().enchantments,
@@ -2450,6 +2450,7 @@ mod recipe_check_tests {
                 slots: 10,
                 data_slots: 0,
                 results: vec![],
+                inputs: vec![],
                 links: None,
                 crafting: Some(ModCrafting {
                     grid: 1,
@@ -2506,6 +2507,7 @@ mod recipe_check_tests {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: false,
+                block_entity_generation: None,
             });
             game.lan.as_mut().unwrap().hub.guests.push(guest);
             sent(&rx);
