@@ -41,6 +41,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -131,8 +132,8 @@ def _side_stats(run_docs):
             hashes |= collect_hashes(doc)
             for phase, stats in collect_phases(doc).items():
                 pooled.setdefault(phase, []).extend(stats.get("samples") or [])
-        if wall is not None:
-            wars.append(wall)
+            if wall is not None:
+                wars.append(wall)
     phases = {}
     for phase, samples in pooled.items():
         med, mad, ratio = median_mad(samples)
@@ -150,8 +151,9 @@ def _side_stats(run_docs):
 def compare_results(base_docs, branch_docs):
     """base_docs/branch_docs: list of (parsed_json_or_None, wall_seconds).
 
-    Returns (report_dict, exit_code). Exit 3 = a side's output_hash changed
-    across repeats; 4 = base/branch hashes differ; 0 = clean.
+    Returns (report_dict, exit_code). Exit 2 = a run failed or produced no
+    parsed phases; 3 = a side's output_hash changed across repeats;
+    4 = base/branch hashes differ; 0 = clean.
     """
     base = _side_stats(base_docs)
     branch = _side_stats(branch_docs)
@@ -164,6 +166,14 @@ def compare_results(base_docs, branch_docs):
         log(f"ERROR: output_hash mismatch base={base['hashes']} branch={branch['hashes']}")
         if code == 0:
             code = 4
+    if any(doc is None for doc, _wall in base_docs) or any(doc is None for doc, _wall in branch_docs):
+        log("ERROR: one or more runs failed (nonzero exit or unparsed stdout); rejecting them")
+        if code == 0:
+            code = 2
+    if not base_docs or not branch_docs or not base["phases"] or not branch["phases"]:
+        log("ERROR: a side has no runs or no parsed phases; not a successful measurement")
+        if code == 0:
+            code = 2
     rows = {}
     for phase in sorted(set(base["phases"]) | set(branch["phases"])):
         b, t = base["phases"].get(phase), branch["phases"].get(phase)
@@ -209,7 +219,8 @@ def parse_callgrind(text):
     total = None
     per_fn = {}
     current = None
-    in_cfn = False
+    fn_names = {}  # compressed id -> name, from fn=(id) name and cfn=(id) name
+    skip_inclusive = False  # next cost row is a call's inclusive cost, not self cost
     for line in text.splitlines():
         if line.startswith("summary:") or line.startswith("totals:"):
             parts = line.split(":", 1)[1].split()
@@ -219,26 +230,46 @@ def parse_callgrind(text):
                 except ValueError:
                     pass
             current = None
+            skip_inclusive = False
             continue
-        m = re.match(r"fn=\((\d+)\)\s*(.*)", line) or re.match(r"fn=(\S.*)", line)
+        m = re.match(r"fn=\((\d+)\)(?:\s+(.*\S))?\s*$", line)
         if m:
-            try:
-                name = ((m.group(2) if m.lastindex and m.lastindex >= 2 else "") or m.group(1)).strip()
-            except IndexError:
-                name = m.group(1).strip()
-            current = name
-            in_cfn = False
+            defined = (m.group(2) or "").strip()
+            if defined:
+                fn_names[m.group(1)] = defined
+                current = defined
+            else:
+                current = fn_names.get(m.group(1), m.group(1))
+            skip_inclusive = False
             per_fn.setdefault(current, 0)
             continue
-        if line.startswith("cfn=") or line.startswith("cfl="):
-            in_cfn = True
+        if line.startswith("fn="):
+            current = line[3:].strip()
+            skip_inclusive = False
+            per_fn.setdefault(current, 0)
             continue
-        if line.startswith("fl=") or line.strip() == "":
-            if line.startswith("fl="):
-                in_cfn = False
+        m = re.match(r"cfn=\((\d+)\)(?:\s+(.*\S))?\s*$", line)
+        if m:
+            defined = (m.group(2) or "").strip()
+            if defined:
+                fn_names[m.group(1)] = defined
+            skip_inclusive = True
+            continue
+        if line.startswith("cfn=") or line.startswith("cfl="):
+            skip_inclusive = True
+            continue
+        if line.startswith("calls="):
+            continue
+        if line.startswith("fl="):
+            skip_inclusive = False
+            continue
+        if not line.strip():
             continue
         parts = line.split()
-        if current and not in_cfn and len(parts) >= 2 and parts[0].lstrip("-").isdigit():
+        if current and len(parts) >= 2 and re.fullmatch(r"\d+|[+-]\d+|\*", parts[0]):
+            if skip_inclusive:
+                skip_inclusive = False
+                continue
             try:
                 per_fn[current] += int(parts[1])
             except ValueError:
@@ -336,6 +367,18 @@ def remote_script(args, tag, base_sha):
     # the second build reuse the first's artifacts and confuse sha256 checks.
     target_branch = f"$HOME/lbench-{tag}-target-branch"
     target_base = f"$HOME/lbench-{tag}-target-base"
+    if re.fullmatch(r"[0-9a-f]{40}", base_sha or ""):
+        fetch_lines = ['git -C "$CHECKOUT" fetch -q origin main || true']
+    else:
+        # Local merge-base unavailable: resolve it on the box from the
+        # synced checkout's HEAD, never check out the ref tip directly.
+        base_ref = getattr(args, "base_ref", "origin/main") or "origin/main"
+        fetch_ref = base_ref[len("origin/"):] if base_ref.startswith("origin/") else base_ref
+        fetch_lines = [
+            f'git -C "$CHECKOUT" fetch -q origin {q(fetch_ref)} || {{ say base-fetch-failed; exit 12; }}',
+            'BASE_SHA="$(git -C "$CHECKOUT" merge-base HEAD FETCH_HEAD)" || { say base-resolve-failed; exit 12; }',
+            '[ -n "$BASE_SHA" ] || { say base-resolve-failed; exit 12; }',
+        ]
     lines = [
         "#!/usr/bin/env bash",
         "set -u",
@@ -346,7 +389,7 @@ def remote_script(args, tag, base_sha):
         f"PAIRS={int(args.pairs)}",
         'RESULT="$HOME/lbench-results/$TAG"',
         'STATUS="$HOME/lbench/$TAG.status"',
-        'mkdir -p "$RESULT/bin/base" "$RESULT/bin/branch" "$HOME/lbench"',
+        'rm -rf "$RESULT"; mkdir -p "$RESULT/bin/base" "$RESULT/bin/branch" "$HOME/lbench"',
         'say(){ echo "[remote] $*"; echo "$1" > "$STATUS"; }',
         # The branch build happens in the synced checkout ($1, captured at
         # launch before nohup detaches us from the launch cwd).
@@ -355,7 +398,7 @@ def remote_script(args, tag, base_sha):
         f'CARGO_TARGET_DIR={target_branch} cargo build --release --locked -p "$PACKAGE" --example "$EXAMPLE" --manifest-path "$CHECKOUT/Cargo.toml" || {{ say build-branch-failed; exit 11; }}',
         f'cp {target_branch}/release/examples/"$EXAMPLE" "$RESULT/bin/branch/$EXAMPLE" || {{ say build-branch-failed; exit 11; }}',
         'say building-base',
-        'git -C "$CHECKOUT" fetch -q origin main || true',
+        *fetch_lines,
         'rm -rf "$HOME/lbench-base-src"',
         'git -C "$CHECKOUT" worktree prune || true',
         'git -C "$CHECKOUT" worktree add -f --detach "$HOME/lbench-base-src" "$BASE_SHA" || { say base-worktree-failed; exit 12; }',
@@ -393,7 +436,7 @@ def remote_script(args, tag, base_sha):
             f'    (cd "$scratch" && env {scratch_env("$scratch")} timeout 1800 valgrind --tool=callgrind '
             '--callgrind-out-file="$RESULT/callgrind-$side.out" "$RESULT/bin/$side/$EXAMPLE" '
             + " ".join(q(a) for a in bench_args)
-            + ' > "$RESULT/callgrind-$side.stdout" 2> "$RESULT/callgrind-$side.stderr")',
+            + ' > "$RESULT/callgrind-$side.stdout" 2> "$RESULT/callgrind-$side.stderr"); echo $? > "$RESULT/callgrind-$side.exit"',
             '    rm -rf "$scratch"',
             "  done",
             "fi",
@@ -407,6 +450,7 @@ def launch_detached(box, tag, script):
     # Semicolons matter: with && the & would background the whole chain and
     # blacksmith's run would wait on the detached job's inherited fds.
     cmd = (f"mkdir -p $HOME/lbench $HOME/{BOX_RESULTS}; echo {shlex.quote(b64)} | base64 -d > $HOME/lbench/{tag}.sh; "
+           f"printf %s starting > $HOME/lbench/{tag}.status; "
            f"setsid nohup bash $HOME/lbench/{tag}.sh $PWD > $HOME/{BOX_RESULTS}/{tag}.log 2>&1 < /dev/null & echo launched")
     rc, out = box_run(box, cmd, timeout=120)
     if "launched" not in out:
@@ -457,9 +501,15 @@ def download_results(box, tag, local_dir):
     if rc != 0 or not local_tar.exists():
         raise SystemExit(f"download failed (rc={rc}):\n{out[-2000:]}\nremote tar listing above may help")
     dest = local_dir / tag
+    if dest.resolve().parent != local_dir.resolve():
+        raise SystemExit(f"unsafe results tag {tag!r} for {local_dir}")
+    if dest.is_dir():
+        shutil.rmtree(dest)
+    elif dest.exists():
+        dest.unlink()
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(local_tar) as tf:
-        tf.extractall(dest)
+        tf.extractall(dest, filter="data")
     return dest
 
 
@@ -474,12 +524,24 @@ def load_run_docs(results_dir):
                 wall = float(wf.read_text().strip())
             except ValueError:
                 pass
-        try:
-            doc = parse_bench_stdout(f.read_text())
-        except Exception as e:
-            log(f"WARNING: could not parse {f.name}: {e}")
-            doc = None
-        (branch_docs if side == "branch" else base_docs).append((doc, wall))
+        doc = None
+        failed = False
+        ef = Path(str(f).replace(".stdout", ".exit"))
+        if ef.exists():
+            try:
+                rc = int(ef.read_text().strip())
+            except ValueError:
+                rc = None
+            if rc != 0:
+                log(f"ERROR: {f.name} exited with status {rc!r}; rejecting this run")
+                failed = True
+        if not failed:
+            try:
+                doc = parse_bench_stdout(f.read_text())
+            except Exception as e:
+                log(f"WARNING: could not parse {f.name}: {e}")
+                doc = None
+        (branch_docs if side == "branch" else base_docs).append((doc, None if failed else wall))
     return base_docs, branch_docs
 
 
@@ -489,16 +551,30 @@ def sha256_file(p):
     return h.hexdigest()
 
 
-def compare_from_results(results_dir, tag, extra_meta):
+def compare_from_results(results_dir, tag, extra_meta, remote_ok=True):
+    if not results_dir.is_dir():
+        raise SystemExit(f"results dir not found: {results_dir}")
     base_docs, branch_docs = load_run_docs(results_dir)
-    if not base_docs or not branch_docs:
-        raise SystemExit(f"no pair*.stdout runs found in {results_dir}")
+    if not base_docs and not branch_docs:
+        log(f"ERROR: no pair*.stdout runs found in {results_dir}")
     report, code = compare_results(base_docs, branch_docs)
     callgrind = None
+    cg_failed = False
     bf, tf = results_dir / "callgrind-base.out", results_dir / "callgrind-branch.out"
     if bf.exists() and tf.exists():
-        callgrind = {"callgrind": compare_callgrind(
-            bf.read_text(errors="replace"), tf.read_text(errors="replace"), "callgrind")}
+        for side in ("base", "branch"):
+            ef = results_dir / f"callgrind-{side}.exit"
+            if ef.exists():
+                try:
+                    rc = int(ef.read_text().strip())
+                except ValueError:
+                    rc = None
+                if rc != 0:
+                    log(f"ERROR: callgrind-{side} exited with status {rc!r}; rejecting callgrind results")
+                    cg_failed = True
+        if not cg_failed:
+            callgrind = {"callgrind": compare_callgrind(
+                bf.read_text(errors="replace"), tf.read_text(errors="replace"), "callgrind")}
     elif extra_meta.get("callgrind_requested"):
         log("WARNING: --callgrind was requested but no callgrind outputs were downloaded "
             "(valgrind missing on box? see run.log)")
@@ -506,6 +582,10 @@ def compare_from_results(results_dir, tag, extra_meta):
     if code == 4 and extra_meta.get("allow_hash_change"):
         log("output_hash mismatch downgraded by --allow-hash-change")
         code = 0
+    if cg_failed and code == 0:
+        code = 2
+    if not remote_ok and code == 0:
+        code = 2
     out_doc = {"tag": tag, "results_dir": str(results_dir), **extra_meta,
                "base": report["base"], "branch": report["branch"], "phases": report["phases"],
                "callgrind": callgrind, "exit_code": code}
@@ -549,12 +629,13 @@ def main(argv=None):
 
     if not args.example:
         p.error("--example is required (unless --from-results)")
-    if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
+    if args.tag and (not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag) or args.tag in (".", "..")):
         p.error("--tag may only contain letters, digits, . _ -")
     state = load_state()
     if not args.tag:
         n = int(state.get("run_counter", 0)) + 1
         state["run_counter"] = n
+        save_state(state)
         args.tag = f"{args.example}-{n}"
     rc, out = run_local(["git", "merge-base", "HEAD", args.base_ref])
     base_sha = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else args.base_ref
@@ -590,20 +671,34 @@ def main(argv=None):
             "binary_sha256": hashes, "separate_targets": args.separate_targets,
             "allow_hash_change": args.allow_hash_change,
             "callgrind_requested": bool(args.callgrind)}
-    doc, code = compare_from_results(results_dir, args.tag, meta)
-    if args.out_json:
-        Path(args.out_json).write_text(json.dumps(doc, indent=2))
+    try:
+        doc, code = compare_from_results(results_dir, args.tag, meta, remote_ok=ok)
+    except SystemExit as e:
+        log(f"comparison failed ({e}); proceeding to box teardown")
+        doc, code = None, 2
+    if doc is not None and args.out_json:
+        try:
+            Path(args.out_json).write_text(json.dumps(doc, indent=2))
+        except OSError as e:
+            log(f"ERROR: could not write --out-json: {e}")
+            code = code or 2
     if not ok:
         log(f"remote run did not finish cleanly; see ~/{BOX_RESULTS}/{args.tag}.log on box {box}")
-        code = code or 2
     if args.keep_box:
         log(f"box kept: {box} (stop with: blacksmith testbox stop --id {box})")
     else:
         rc, out = run_local(["blacksmith", "testbox", "stop", "--id", box], timeout=180)
         log(f"box {box} stop rc={rc}")
         state = load_state()
-        state.pop("box_id", None)
-        save_state(state)
+        if rc == 0:
+            state.pop("box_id", None)
+            save_state(state)
+        else:
+            log(f"WARNING: failed to stop box {box} (rc={rc}); keeping its id in {STATE} "
+                f"so the next run can retry (stop manually: blacksmith testbox stop --id {box})")
+            state["box_id"] = box
+            save_state(state)
+            code = code or 2
     return code
 
 

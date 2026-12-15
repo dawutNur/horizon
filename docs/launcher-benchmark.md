@@ -130,7 +130,7 @@ Gaps, as of this helper landing:
   Sibling Phase-0/1 work adds them to the contract above.
 - `launcher/src/perf.rs` (`horizon-launcher benchmark`) is a GUI/display
   benchmark: it needs a window and measures the whole session (start to first
-  frame, release-list fetch, installs, Play to first frame, idle CPU). Useful
+  frame, release-list fetch, UI/scroll frame times, RSS and idle CPU). Useful
   as a smoke check on a desktop; not usable on a headless testbox and noisy
   by design.
 - The ignored download-pipeline test bench
