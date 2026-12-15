@@ -142,14 +142,9 @@ pub fn list(home: &Path, kind: Kind) -> Vec<Pack> {
     } else {
         packs.extend(keyed.into_iter().map(|(pack, _)| pack));
     }
-    // Comparing the lowercased titles character by character, instead of building a fresh
-    // lowercased `String` for every comparison the sort makes.
-    packs.sort_by(|a, b| {
-        a.title
-            .chars()
-            .flat_map(|c| c.to_lowercase())
-            .cmp(b.title.chars().flat_map(|c| c.to_lowercase()))
-    });
+    // One whole-string lowercased key per pack, cached for the sort: character-wise
+    // lowercasing would lose `str::to_lowercase`'s context (e.g. Greek final sigma).
+    packs.sort_by_cached_key(|p| p.title.to_lowercase());
     packs
 }
 

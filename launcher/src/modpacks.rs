@@ -60,7 +60,8 @@ pub fn slug(name: &str) -> String {
 /// value, in `pipeline::read_json`'s error words.
 fn read_json_stream<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))
+    serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// An imported pack, as its work folder has it.
