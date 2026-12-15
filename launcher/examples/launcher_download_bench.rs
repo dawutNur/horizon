@@ -122,8 +122,8 @@ fn build_fixture(small: bool) -> Fixture {
             bodies.push(gen_body(seed, len));
         }
     }
-    let sha1s: Vec<String> = bodies.iter().map(|b| sha1_hex(b)).collect();
-    let sha256s: Vec<String> = bodies.iter().map(|b| sha256_hex(b)).collect();
+    let sha1s: Vec<String> = bodies.iter().map(|b| sha1_hex(b.as_slice())).collect();
+    let sha256s: Vec<String> = bodies.iter().map(|b| sha256_hex(b.as_slice())).collect();
     let mut body_hasher = OutputHasher::new();
     let mut digest_hasher = OutputHasher::new();
     let mut total_bytes = 0u64;
@@ -210,10 +210,10 @@ struct Server {
 
 fn handle_connection(stream: TcpStream, bodies: Arc<Vec<Vec<u8>>>, requests: Arc<AtomicU64>) {
     let _ = stream.set_nodelay(true);
-    let mut reader = match stream.try_clone() {
-        Ok(clone) => BufReader::new(clone),
-        Err(_) => return,
+    let Ok(clone) = stream.try_clone() else {
+        return;
     };
+    let mut reader = BufReader::new(clone);
     let mut writer = stream;
     loop {
         let mut line = String::new();
@@ -313,10 +313,10 @@ fn phase_download_batch(fixture: &Fixture, server: &Server, dir: &Path) -> (f64,
     // Only an absent dir is fine to skip: any other removal failure leaves
     // files the downloader would validate-and-skip, silently benchmarking
     // validation instead of download. Stop before the timer starts.
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => panic!("remove stale download dir {}: {e}", dir.display()),
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            panic!("remove stale download dir {}: {e}", dir.display());
+        }
     }
     std::fs::create_dir_all(dir).expect("create download dir");
     let artifacts: Vec<Artifact> = fixture
