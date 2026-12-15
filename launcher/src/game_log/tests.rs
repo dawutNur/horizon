@@ -179,7 +179,8 @@ fn ascii_ci_search_agrees_with_naive_window_scan() {
     needle.push(b'b');
     assert!(!contains_ascii_ci(&sea, &needle), "600-byte needle, no b");
     let mut hit = sea.clone();
-    hit[hit.len() - needle.len()..].copy_from_slice(&needle);
+    let at = hit.len() - needle.len();
+    hit[at..].copy_from_slice(&needle);
     assert!(
         contains_ascii_ci(&hit, &needle),
         "600-byte needle at the end"
