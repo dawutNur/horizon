@@ -25,6 +25,15 @@ impl Game<'_> {
         self.tickets
             .tick_portal(|ticket| portal_ticket_can_expire(world, ticket));
         self.sync_tick_chunks();
+        // `tick_blocks` took `tick_scratch` out, so the sync above pruned the
+        // empty placeholder it left behind: prune the taken scratch read
+        // below too. `removed()` still lists the last batch and no cache
+        // entry is read before this point, so a batch an earlier sync already
+        // pruned re-removes as a no-op.
+        for &key in self.tick_chunks.removed() {
+            scratch.sensing_sections.remove(&key);
+            scratch.dripleaf_sections.remove(&key);
+        }
         self.start_ticking_chunks();
         laps.lap("tb_tickets");
         // Entity.checkInsideBlocks for the plates, tripwires, detector rails and
