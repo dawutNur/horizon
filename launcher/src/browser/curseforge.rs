@@ -152,6 +152,7 @@ pub(super) fn parse_mod(m: &Value) -> Option<Project> {
         kind,
         game_versions,
         loaders,
+        built_for: None,
         blocked: None,
     })
 }
