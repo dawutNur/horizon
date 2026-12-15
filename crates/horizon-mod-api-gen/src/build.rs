@@ -49,7 +49,8 @@ fn generate_output(
     // host forwarders, LAN/native-hook module discovery); Api and Vocab read
     // the native-hook files `sources` parses, widened by `track` itself when
     // a named hook lives outside that directory. The wire trait roles are
-    // Api/Vocab inputs; the parts template is Vocab's alone.
+    // Api/Vocab inputs; the parts template registers itself in
+    // `parts::source`, which Api and Client reach indirectly.
     match target {
         Target::Client => track_inner(root, true, false, false)?,
         Target::Api => track_inner(root, false, true, false)?,
@@ -148,11 +149,13 @@ fn generate_output(
                 .map_err(|e| e.to_string())?;
             }
             for path in &generated_wire.sources {
-                // `track` watches the wire trait-role files individually; a
-                // directory entry here (the trait-roles directory) would make
-                // Cargo watch it recursively, and the role listing also
-                // carries the directory's README, which no generation reads.
-                if !path.is_dir() && path.extension().is_none_or(|ext| ext != "md") {
+                // Directory entries stay: they are the discovery watches for
+                // files added after the per-file walk in `track` — the
+                // trait-roles directory (`trait_roles::declared`) and the
+                // codec scan roots (`wire::codecs`, which reads every `.rs`
+                // file under them, declared or not). Markdown files are
+                // still skipped individually; no generation reads them.
+                if path.extension().is_none_or(|ext| ext != "md") {
                     crate::rerun_if_changed(&path.display());
                 }
             }
