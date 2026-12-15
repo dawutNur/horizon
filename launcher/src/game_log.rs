@@ -68,7 +68,7 @@ pub fn names(homes: &[&Path]) -> Vec<String> {
     {
         names.push(user);
     }
-    names.retain(|n| n.chars().count() >= 3);
+    names.retain(|n| !n.is_empty());
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     names.dedup();
     names
@@ -105,35 +105,70 @@ fn replace_all<'a>(text: Cow<'a, str>, from: &str, to: &str) -> Cow<'a, str> {
 
 /// Replaces `word` (any case) where it isn't part of a longer name.
 fn replace_word<'a>(text: Cow<'a, str>, word: &str, with: &str) -> Cow<'a, str> {
-    // ASCII fast path, as in [`matches`]: the same whole-word test on bytes, no copies of
-    // the text until a whole-word match is found.
-    if !word.is_empty() && text.is_ascii() && word.is_ascii() {
+    if word.is_empty() {
+        return text;
+    }
+    // ASCII fast path, as in [`matches`]: the same scan on bytes (see
+    // [`replace_word_ascii`]), with no copies of the text until a whole-word match is found.
+    if text.is_ascii() && word.is_ascii() {
         return replace_word_ascii(text, word.as_bytes(), with);
     }
-    let lower = text.to_lowercase();
-    let find = word.to_lowercase();
-    if find.is_empty() || lower.len() != text.len() {
-        // A case change that moves bytes (rare scripts): exact matches only.
-        return Cow::Owned(text.replace(word, with));
-    }
     let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let mut out = String::with_capacity(text.len());
+    let mut out: Option<String> = None;
     let mut at = 0;
-    while let Some(i) = lower[at..].find(&find).map(|i| i + at) {
-        let end = i + find.len();
-        if part(text[..i].chars().next_back()) || part(text[end..].chars().next()) {
-            out.push_str(&text[at..end]);
-        } else {
-            out.push_str(&text[at..i]);
-            out.push_str(with);
+    let mut pos = 0;
+    while pos < text.len() {
+        // Each character is compared in any case in place, so a character
+        // whose case mapping changes its byte length (rare scripts) never
+        // shifts the offsets the way a lowercased copy would.
+        match matches_at(&text, pos, word) {
+            Some(end)
+                if !part(text[..pos].chars().next_back()) && !part(text[end..].chars().next()) =>
+            {
+                match &mut out {
+                    Some(s) => {
+                        s.push_str(&text[at..pos]);
+                        s.push_str(with);
+                    }
+                    None => {
+                        let mut s = String::with_capacity(text.len());
+                        s.push_str(&text[..pos]);
+                        s.push_str(with);
+                        out = Some(s);
+                    }
+                }
+                at = end;
+                pos = end;
+            }
+            _ => {
+                pos += text[pos..].chars().next().unwrap().len_utf8();
+            }
         }
-        at = end;
     }
-    out.push_str(&text[at..]);
-    Cow::Owned(out)
+    match out {
+        Some(mut s) => {
+            s.push_str(&text[at..]);
+            Cow::Owned(s)
+        }
+        None => text,
+    }
 }
 
-/// [`replace_word`] for ASCII text and word: byte-wise case-insensitive, borrowing `text`
+/// Where `word` ends when it starts at byte `at` of `text`, each character compared in any case.
+fn matches_at(text: &str, at: usize, word: &str) -> Option<usize> {
+    let mut hay = text[at..].chars();
+    let mut end = at;
+    for w in word.chars() {
+        let h = hay.next()?;
+        if h != w && !h.to_lowercase().eq(w.to_lowercase()) {
+            return None;
+        }
+        end += h.len_utf8();
+    }
+    Some(end)
+}
+
+/// [`replace_word`] for ASCII text and word: the same scan on bytes, borrowing `text`
 /// unchanged when there is no whole-word match.
 fn replace_word_ascii<'a>(text: Cow<'a, str>, word: &[u8], with: &str) -> Cow<'a, str> {
     let part = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
@@ -141,33 +176,32 @@ fn replace_word_ascii<'a>(text: Cow<'a, str>, word: &[u8], with: &str) -> Cow<'a
         let bytes = text.as_bytes();
         let mut out: Option<String> = None;
         let mut at = 0;
-        while at + word.len() <= bytes.len() {
-            let Some(i) = (at..=bytes.len() - word.len())
-                .find(|&i| bytes[i..i + word.len()].eq_ignore_ascii_case(word))
-            else {
-                break;
-            };
-            let end = i + word.len();
-            let whole =
-                (i == 0 || !part(bytes[i - 1])) && (end == bytes.len() || !part(bytes[end]));
-            match &mut out {
-                Some(s) => {
-                    if whole {
-                        s.push_str(&text[at..i]);
+        let mut pos = 0;
+        while pos + word.len() <= bytes.len() {
+            let end = pos + word.len();
+            let whole = bytes[pos..end].eq_ignore_ascii_case(word)
+                && (pos == 0 || !part(bytes[pos - 1]))
+                && (end == bytes.len() || !part(bytes[end]));
+            if whole {
+                match &mut out {
+                    Some(s) => {
+                        s.push_str(&text[at..pos]);
                         s.push_str(with);
-                    } else {
-                        s.push_str(&text[at..end]);
+                    }
+                    None => {
+                        let mut s = String::with_capacity(text.len());
+                        s.push_str(&text[..pos]);
+                        s.push_str(with);
+                        out = Some(s);
                     }
                 }
-                None if whole => {
-                    let mut s = String::with_capacity(text.len());
-                    s.push_str(&text[..i]);
-                    s.push_str(with);
-                    out = Some(s);
-                }
-                None => {}
+                at = end;
+                pos = end;
+            } else {
+                // Not a whole-word match here: step one byte, so a whole-word
+                // match overlapping this one is still found.
+                pos += 1;
             }
-            at = end;
         }
         out.map(|mut s| {
             s.push_str(&text[at..]);
@@ -184,13 +218,24 @@ fn replace_word_ascii<'a>(text: Cow<'a, str>, word: &[u8], with: &str) -> Cow<'a
 pub fn fit(text: &str) -> &str {
     let mut start = 0;
     let lines: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
-    if lines.len() > MAX_LINES {
-        start = lines[lines.len() - MAX_LINES - 1];
+    // A final line without a newline counts as a line too.
+    let count = lines.len() + usize::from(!text.is_empty() && !text.ends_with('\n'));
+    if count > MAX_LINES {
+        start = lines[count - MAX_LINES - 1];
     }
     while text.len() - start > MAX_BYTES {
-        start = text[start..]
-            .find('\n')
-            .map_or(text.len(), |i| start + i + 1);
+        match text[start..].find('\n') {
+            Some(i) => start += i + 1,
+            // One line longer than the byte cap: keep its last MAX_BYTES,
+            // starting at the next character boundary.
+            None => {
+                start = text.len() - MAX_BYTES;
+                while !text.is_char_boundary(start) {
+                    start += 1;
+                }
+                break;
+            }
+        }
     }
     &text[start..]
 }
