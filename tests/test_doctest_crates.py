@@ -2,8 +2,10 @@
 import contextlib
 import io
 import json
-import subprocess
+import os
+import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -83,37 +85,48 @@ class CratesWithDoctestsTests(unittest.TestCase):
 
 
 class LoadMetadataTests(unittest.TestCase):
-    def test_runs_cargo_metadata_format_version_1(self):
-        seen = {}
+    # A fake `cargo` executable on PATH: load_metadata is exercised through
+    # the real subprocess boundary, and each manifest path yields distinct
+    # metadata, so routing is proven by the returned documents.
+    def fake_cargo_dir(self, directory, documents, default):
+        script = Path(directory, "cargo")
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "path = args[args.index('--manifest-path') + 1] if '--manifest-path' in args else ''\n"
+            "if 'bad' in path:\n"
+            "    sys.stderr.write('no manifest\\n'); sys.exit(101)\n"
+            "if 'garbage' in path:\n"
+            "    print('not json'); sys.exit(0)\n"
+            f"print(json.dumps({documents!r}.get(path, {default!r})))\n"
+        )
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
 
-        def fake_run(command, **kwargs):
-            seen["command"] = command
-            seen["kwargs"] = kwargs
-            return subprocess.CompletedProcess(command, 0, stdout='{"packages": [], "workspace_members": []}')
-
-        with mock.patch.object(doctest_crates.subprocess, "run", fake_run):
-            document = doctest_crates.load_metadata("/repo/Cargo.toml")
-        self.assertEqual(seen["command"],
-                         ["cargo", "metadata", "--format-version", "1",
-                          "--manifest-path", "/repo/Cargo.toml"])
-        self.assertTrue(seen["kwargs"]["check"])
-        self.assertEqual(document, {"packages": [], "workspace_members": []})
+    def test_loads_distinct_metadata_per_manifest_path(self):
+        doc_a = {"packages": [], "workspace_members": [], "marker": "a"}
+        doc_b = {"packages": [], "workspace_members": [], "marker": "b"}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fake_cargo_dir(tmp, {"a/Cargo.toml": doc_a, "b/Cargo.toml": doc_b}, doc_a)
+            path = tmp + os.pathsep + os.environ.get("PATH", "")
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                self.assertEqual(doctest_crates.load_metadata("a/Cargo.toml"), doc_a)
+                self.assertEqual(doctest_crates.load_metadata("b/Cargo.toml"), doc_b)
+                self.assertEqual(doctest_crates.load_metadata(), doc_a)
 
     def test_cargo_failures_become_metadata_errors(self):
-        def failing(command, **kwargs):
-            raise subprocess.CalledProcessError(101, command, stderr="no manifest\n")
-
-        with mock.patch.object(doctest_crates.subprocess, "run", failing):
-            with self.assertRaises(doctest_crates.MetadataError):
-                doctest_crates.load_metadata()
-        with mock.patch.object(doctest_crates.subprocess, "run",
-                               side_effect=FileNotFoundError()):
-            with self.assertRaises(doctest_crates.MetadataError):
-                doctest_crates.load_metadata()
-        with mock.patch.object(doctest_crates.subprocess, "run",
-                               return_value=subprocess.CompletedProcess([], 0, stdout="not json")):
-            with self.assertRaises(doctest_crates.MetadataError):
-                doctest_crates.load_metadata()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fake_cargo_dir(tmp, {}, {"packages": [], "workspace_members": []})
+            path = tmp + os.pathsep + os.environ.get("PATH", "")
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                with self.assertRaises(doctest_crates.MetadataError):
+                    doctest_crates.load_metadata("bad/Cargo.toml")
+                with self.assertRaises(doctest_crates.MetadataError):
+                    doctest_crates.load_metadata("garbage/Cargo.toml")
+        with tempfile.TemporaryDirectory() as empty:
+            with mock.patch.dict(os.environ, {"PATH": empty}):
+                with self.assertRaises(doctest_crates.MetadataError):
+                    doctest_crates.load_metadata()
 
 
 class MainTests(unittest.TestCase):
@@ -123,19 +136,22 @@ class MainTests(unittest.TestCase):
             status = doctest_crates.main(list(argv), loader=loader)
         return status, out.getvalue(), err.getvalue()
 
-    def test_main_prints_one_deterministic_json_line_and_passes_the_manifest_path(self):
-        document = metadata(package("b", [lib(True)]), package("a", [lib(True)]),
-                            package("off", [lib(False)]))
-        seen = []
+    def test_main_prints_one_deterministic_json_line_routed_by_manifest_path(self):
+        documents = {
+            "a/Cargo.toml": metadata(package("b", [lib(True)]), package("a", [lib(True)]),
+                                     package("off", [lib(False)])),
+            "b/Cargo.toml": metadata(package("only", [lib(True)])),
+        }
 
         def loader(manifest_path):
-            seen.append(manifest_path)
-            return document
+            return documents[manifest_path]
 
-        status, out, err = self.run_main(loader, ["--manifest-path", "some/Cargo.toml"])
+        status, out, err = self.run_main(loader, ["--manifest-path", "a/Cargo.toml"])
         self.assertEqual((status, err), (0, ""))
         self.assertEqual(out, json.dumps(["a", "b"]) + "\n")
-        self.assertEqual(seen, ["some/Cargo.toml"])
+        status, out, err = self.run_main(loader, ["--manifest-path", "b/Cargo.toml"])
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(out, json.dumps(["only"]) + "\n")
 
     def test_main_exits_1_without_json_when_metadata_cannot_be_loaded(self):
         def loader(_path):
