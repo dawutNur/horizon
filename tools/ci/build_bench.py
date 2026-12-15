@@ -30,8 +30,10 @@ How a run works:
   (``~/bb-target-base`` / ``~/bb-target-branch``).
 - Unless ``--cold``, each side is warmed once (untimed) so dependencies are
   built, then every timed run first does ``cargo clean -p <crate>`` (untimed)
-  and times the cargo step itself. ``--cold`` instead wipes the whole target
-  dir before each side's first timed run (true cold, deps included).
+  and times the cargo step itself. ``--cold`` instead wipes *both* sides'
+  target dirs at the start of every pair, so every timed run in every pair
+  is a true cold build (dependencies included) -- pair 0 is not special,
+  and later pairs never reuse a warm target dir by accident.
 - Pairs are interleaved in alternating order (pair 0: base, branch; pair 1:
   branch, base; ...) so box drift hits both sides. The runner appends one
   JSON line per run to ``~/bb/<run-id>/results.jsonl``; this script polls it
@@ -431,7 +433,6 @@ def main():
             raise RuntimeError("dirty overlay onto wt-branch failed: " + tail(log, 400))
         emit({"type": "stage", "stage": "dirty-overlay"})
     targets = {"base": HOME / "bb-target-base", "branch": HOME / "bb-target-branch"}
-    cold_done = set()
 
     def env_for(side):
         env = dict(os.environ)
@@ -440,8 +441,8 @@ def main():
         return env
 
     def clean(side, tag):
-        if cfg.get("cold") and tag == "cargo" and side not in cold_done:
-            shutil.rmtree(targets[side], ignore_errors=True); cold_done.add(side); return
+        if cfg.get("cold") and tag == "cargo":
+            return  # the pair loop wipes both target dirs before each pair
         logged(cfg["clean_argv"], wt[side], env_for(side), f"clean-{side}-{tag}.log")
 
     def timed_run(side, phase, pair):
@@ -488,6 +489,11 @@ def main():
         for side in ("base", "branch"):
             timed_run(side, "warmup", None)
     for pair in range(cfg["pairs"]):
+        if cfg.get("cold"):
+            # Every pair, both arms: wipe both target dirs so each timed
+            # run rebuilds dependencies cold, not just pair 0.
+            for target in targets.values():
+                shutil.rmtree(target, ignore_errors=True)
         order = ["base", "branch"] if pair % 2 == 0 else ["branch", "base"]
         for side in order:
             timed_run(side, "cargo", pair)
@@ -602,7 +608,8 @@ def main(argv=None) -> int:
                              "cd $HOME; must not be the box $HOME)")
     parser.add_argument("--keep-box", action="store_true", help="do not stop the box at the end")
     parser.add_argument("--out", type=Path, default=None, help="results dir (default target/build-bench/<id> in repo)")
-    parser.add_argument("--cold", action="store_true", help="wipe each target dir before its first timed run")
+    parser.add_argument("--cold", action="store_true",
+                        help="wipe both target dirs before every pair (every timed run fully cold)")
     parser.add_argument("--timings", action=argparse.BooleanOptionalAction, default=True,
                         help="record cargo --timings unit-list hash per run (default on)")
     parser.add_argument("--valgrind-small", action="store_true",

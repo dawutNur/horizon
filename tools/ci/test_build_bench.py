@@ -277,6 +277,23 @@ class SetupCommandTest(unittest.TestCase):
     def test_valgrind_runner_traces_compiler_children(self):
         self.assertIn('"--trace-children=yes"', RUNNER_SRC)
 
+    def test_cold_mode_wipes_both_targets_before_every_pair(self):
+        # --cold must wipe BOTH sides' target dirs at the start of every
+        # pair (not just before each side's first timed run): pair 0 cold
+        # with warm pairs 1+ under-measures dependency/feature trims.
+        self.assertNotIn("cold_done", RUNNER_SRC)
+        pair_loop = RUNNER_SRC.index('for pair in range(cfg["pairs"]):')
+        wipe = RUNNER_SRC.index("for target in targets.values():", pair_loop)
+        runs = RUNNER_SRC.index("for side in order:", pair_loop)
+        self.assertLess(pair_loop, wipe)
+        self.assertLess(wipe, runs)
+        self.assertIn("shutil.rmtree(target, ignore_errors=True)", RUNNER_SRC)
+        # In cold mode the per-run cargo clean is skipped for timed runs
+        # (the pair-start wipe already emptied the target)...
+        self.assertIn('if cfg.get("cold") and tag == "cargo":', RUNNER_SRC)
+        # ...while warm mode still runs cargo clean -p before timed runs.
+        self.assertIn('cfg["clean_argv"]', RUNNER_SRC)
+
 
 class BoxHelperFailureTest(unittest.TestCase):
     def test_download_and_stop_failures_return_false_not_raise(self):
