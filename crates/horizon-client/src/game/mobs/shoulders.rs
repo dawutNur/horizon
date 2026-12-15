@@ -182,15 +182,7 @@ impl Game<'_> {
         let (uuid, now) = (self.acting_uuid(), self.world.game_time);
         // Vanilla skips while `timeEntitySatOnShoulder + 20 >= gameTime`;
         // the field defaults to 0 for a parrot loaded with the player.
-        if self
-            .creatures
-            .shoulder_time
-            .get(&uuid)
-            .copied()
-            .unwrap_or(0)
-            + 20
-            >= now
-        {
+        if self.creatures.shoulder_time.get(&uuid).copied().unwrap_or_default() + 20 >= now {
             return;
         }
         let Some(p) = self.player.as_ref().map(|p| p.position) else {
@@ -374,7 +366,7 @@ mod mod_parrot_tests {
         uuid
     }
 
-    fn parrot_mobs<'a>(game: &'a Game<'_>) -> Vec<&'a Mob> {
+    fn parrot_mobs(game: &Game<'_>) -> Vec<&Mob> {
         game.mobs
             .iter()
             .filter(|m| !m.removed && m.species() == Species::Parrot)

@@ -80,9 +80,7 @@ impl Game<'_> {
         // The parrots already came off above, inside the hit: `finish_hurt`
         // recorded the same step on the body, so clear it — a later drain
         // must not take a parrot that lands after this hit.
-        if outcome.shoulders_to_remove
-            && let Some(p) = self.player.as_mut()
-        {
+        if outcome.shoulders_to_remove && let Some(p) = self.player.as_mut() {
             p.shoulder_removal_pending = false;
         }
         // Tell the local player's active input device at the accepted-damage point. Polling
