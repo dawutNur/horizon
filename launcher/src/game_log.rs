@@ -41,11 +41,68 @@ pub fn matches(line: &str, search: &str) -> bool {
 
 /// Whether `haystack` contains `needle`, ASCII case aside. `needle` is a search word, never
 /// empty.
+///
+/// Knuth-Morris-Pratt over ASCII-lowercased bytes: O(haystack + needle) even when every
+/// window almost matches (a window scan is O(haystack * needle) there). The failure table
+/// lives on the stack for needles up to `STACK_NEEDLE` bytes, which covers typed search
+/// words, so the ASCII path stays allocation-free; only a longer word takes a
+/// needle-sized heap table.
 fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
-    needle.len() <= haystack.len()
-        && haystack
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    if needle.len() == 1 {
+        let wanted = needle[0].to_ascii_lowercase();
+        return haystack.iter().any(|&b| b.to_ascii_lowercase() == wanted);
+    }
+    // Small words take a small table, so a typical search does not zero the full buffer.
+    if needle.len() <= 32 {
+        let mut pi = [0usize; 32];
+        return kmp_contains_ascii_ci(haystack, needle, &mut pi[..needle.len()]);
+    }
+    const STACK_NEEDLE: usize = 512;
+    if needle.len() <= STACK_NEEDLE {
+        let mut pi = [0usize; STACK_NEEDLE];
+        kmp_contains_ascii_ci(haystack, needle, &mut pi[..needle.len()])
+    } else {
+        let mut pi = vec![0usize; needle.len()];
+        kmp_contains_ascii_ci(haystack, needle, &mut pi)
+    }
+}
+
+/// KMP scan for [`contains_ascii_ci`]: `pi` is `needle.len()` long and is filled here with,
+/// for each needle prefix, the longest proper prefix that is also a suffix of it.
+fn kmp_contains_ascii_ci(haystack: &[u8], needle: &[u8], pi: &mut [usize]) -> bool {
+    debug_assert_eq!(pi.len(), needle.len());
+    pi[0] = 0;
+    let mut matched = 0usize;
+    for i in 1..needle.len() {
+        while matched > 0 && needle[i].to_ascii_lowercase() != needle[matched].to_ascii_lowercase()
+        {
+            matched = pi[matched - 1];
+        }
+        if needle[i].to_ascii_lowercase() == needle[matched].to_ascii_lowercase() {
+            matched += 1;
+        }
+        pi[i] = matched;
+    }
+    let mut matched = 0usize;
+    for &b in haystack {
+        let c = b.to_ascii_lowercase();
+        while matched > 0 && c != needle[matched].to_ascii_lowercase() {
+            matched = pi[matched - 1];
+        }
+        if c == needle[matched].to_ascii_lowercase() {
+            matched += 1;
+            if matched == needle.len() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The names to take out of a log: the account names, the offline player name kept in each game

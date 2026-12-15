@@ -96,6 +96,80 @@ fn search_matches_every_word_in_any_case() {
 }
 
 #[test]
+fn ascii_ci_search_agrees_with_naive_window_scan() {
+    // Independent oracle: the naive window scan `contains_ascii_ci` replaced.
+    fn naive(haystack: &[u8], needle: &[u8]) -> bool {
+        needle.len() <= haystack.len()
+            && haystack
+                .windows(needle.len())
+                .any(|w| w.eq_ignore_ascii_case(needle))
+    }
+    // Seeded LCG (Numerical Recipes constants), so the cases are deterministic.
+    let mut state: u64 = 0x853c_49e6_748f_ea9b;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 32) as usize
+    };
+    let alphabet = b"aAbB_xX09-";
+    for _ in 0..4_000 {
+        let haystack: Vec<u8> = (0..next() % 41)
+            .map(|_| alphabet[next() % alphabet.len()])
+            .collect();
+        let mut needle: Vec<u8> = (0..1 + next() % 8)
+            .map(|_| alphabet[next() % alphabet.len()])
+            .collect();
+        // Often plant a case-flipped slice of the haystack, so hits (and the
+        // overlaps around them) are exercised, not just misses.
+        if !haystack.is_empty() && next() % 2 == 0 {
+            let at = next() % haystack.len();
+            let take = needle.len().min(haystack.len() - at);
+            needle = haystack[at..at + take].to_vec();
+            for b in &mut needle {
+                if next() % 2 == 0 {
+                    b.make_ascii_lowercase();
+                } else {
+                    b.make_ascii_uppercase();
+                }
+            }
+        }
+        assert_eq!(
+            contains_ascii_ci(&haystack, &needle),
+            naive(&haystack, &needle),
+            "haystack={haystack:?} needle={needle:?}"
+        );
+    }
+    // A needle past the stack table still agrees with the oracle.
+    let haystack: Vec<u8> = (0..2_000)
+        .map(|_| alphabet[next() % alphabet.len()])
+        .collect();
+    let needle: Vec<u8> = (0..600)
+        .map(|_| alphabet[next() % alphabet.len()])
+        .collect();
+    assert_eq!(
+        contains_ascii_ci(&haystack, &needle),
+        naive(&haystack, &needle),
+        "long needle"
+    );
+    // Adversarial long line: every window almost matches a 255-byte needle
+    // (`a`*254 + `b` against a sea of `a`), the old scan's worst case.
+    let mut needle = vec![b'a'; 254];
+    needle.push(b'B');
+    let sea = vec![b'a'; 300_000];
+    assert!(!contains_ascii_ci(&sea, &needle), "no b anywhere");
+    let mut hit = sea.clone();
+    *hit.last_mut().unwrap() = b'b';
+    assert!(contains_ascii_ci(&hit, &needle), "b at the very end");
+    // Overlapping partial match at the end, wrong last byte: still no hit.
+    let mut miss = sea;
+    *miss.last_mut().unwrap() = b'c';
+    let mut needle = vec![b'a'; 254];
+    needle.push(b'b');
+    assert!(!contains_ascii_ci(&miss, &needle));
+}
+
+#[test]
 fn the_shared_log_has_no_home_folder_or_names() {
     let log = "Loading /Users/ludovicmarie/Library/Application Support/horizon/options.txt\n\
                C:\\Users\\ludovicmarie\\AppData\\horizon too\n\
