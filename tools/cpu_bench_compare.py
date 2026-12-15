@@ -388,11 +388,11 @@ for i in $(seq 1 "$PAIRS"); do
         run_one "$side" "pair$i-$side-$n"
     done
 done
-ls "$RUN_DIR"/runs/pair*.out >/dev/null 2>&1 || fail "no pair run outputs produced; see runs/ and job.log"
 ( cd "$RUN_DIR" && tar czf results.tar.gz \
     runs sha256.txt status job.log build-base.log build-branch.log bin-base bin-branch ) \
   || fail "packaging results.tar.gz failed"
 tar tzf "$RUN_DIR/results.tar.gz" >/dev/null || fail "results.tar.gz unreadable after packaging"
+ls "$RUN_DIR"/runs/pair*.out >/dev/null 2>&1 || fail "no pair run outputs produced; see packaged runs/ and job.log"
 echo done > "$RUN_DIR/status"
 log "job done"
 """
@@ -705,6 +705,11 @@ def main(argv=None) -> int:
         out_dir = Path(args.out_dir) if args.out_dir else repo_root() / ".local" / "cpu-bench" / args.attach
         cfg = json.loads((out_dir / "config.json").read_text())
         validate_cfg_regexes(cfg)
+        if (out_dir / "runs").exists() and any((out_dir / "runs").iterdir()):
+            raise SystemExit(
+                f"out-dir {out_dir} already contains run outputs; refusing to mix runs "
+                "(use --analyze-only for existing results)"
+            )
         status = poll_job(args.box_id, args.attach, args.job_timeout_minutes)
         if status.startswith("failed"):
             print(f"job failed: {status}", flush=True)

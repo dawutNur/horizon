@@ -138,11 +138,11 @@ run_cg() {{
 {builds_bash}
 {{ cd "$RUN_DIR" && sha256sum bin-preset*/* >> sha256.txt 2>/dev/null || true; }}
 {runs_bash}
-ls "$RUN_DIR"/callgrind-*.out.* >/dev/null 2>&1 || fail "no callgrind output produced; see valgrind-*.log and exit-*.txt"
 ( cd "$RUN_DIR" && shopt -s nullglob && tar czf results.tar.gz \\
     callgrind-*.out.* stdout-*.txt exit-*.txt valgrind-*.log sha256.txt status job.log build-preset*.log ) \\
   || fail "packaging results.tar.gz failed"
 tar tzf "$RUN_DIR/results.tar.gz" >/dev/null || fail "results.tar.gz unreadable after packaging"
+ls "$RUN_DIR"/callgrind-*.out.* >/dev/null 2>&1 || fail "no callgrind output produced; see packaged valgrind-*.log and exit-*.txt"
 echo done > "$RUN_DIR/status"
 log "job done"
 """
@@ -238,11 +238,11 @@ run_cg() {{
     log "callgrind $side exit $(cat "$RUN_DIR/exit-$side.txt")"
 }}
 {runs_bash}
-ls "$RUN_DIR"/callgrind-*.out.* >/dev/null 2>&1 || fail "no callgrind output produced; see valgrind-*.log and exit-*.txt"
 ( cd "$RUN_DIR" && shopt -s nullglob && tar czf results.tar.gz \\
     callgrind-*.out.* stdout-*.txt exit-*.txt valgrind-*.log sha256.txt status job.log build-*.log ) \\
   || fail "packaging results.tar.gz failed"
 tar tzf "$RUN_DIR/results.tar.gz" >/dev/null || fail "results.tar.gz unreadable after packaging"
+ls "$RUN_DIR"/callgrind-*.out.* >/dev/null 2>&1 || fail "no callgrind output produced; see packaged valgrind-*.log and exit-*.txt"
 echo done > "$RUN_DIR/status"
 log "job done"
 """
@@ -538,6 +538,11 @@ def main(argv=None) -> int:
         out_dir = Path(args.out_dir) if args.out_dir else cbc.repo_root() / ".local" / "cpu-bench" / args.attach
         cfg = json.loads((out_dir / "config.json").read_text())
         cbc.validate_cfg_regexes(cfg)
+        if any(out_dir.glob("callgrind-*.out.*")):
+            raise SystemExit(
+                f"out-dir {out_dir} already contains callgrind results; refusing to mix runs "
+                "(use --analyze-only for existing results)"
+            )
         status = cbc.poll_job(args.box_id, args.attach, args.job_timeout_minutes)
         if status.startswith("failed"):
             print(f"job failed: {status}", flush=True)
