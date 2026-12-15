@@ -45,7 +45,16 @@ fn generate_output(
     target: Target,
     snapshot_records: bool,
 ) -> Result<(), String> {
-    track(root, !matches!(&target, Target::Vocab))?;
+    // Only the client generation reads the whole game tree (named-hook scan,
+    // host forwarders, LAN/native-hook module discovery); Api and Vocab read
+    // the native-hook files `sources` parses, widened by `track` itself when
+    // a named hook lives outside that directory. The wire trait roles are
+    // Api/Vocab inputs; the parts template is Vocab's alone.
+    match target {
+        Target::Client => track_inner(root, true, false, false)?,
+        Target::Api => track_inner(root, false, true, false)?,
+        Target::Vocab => track_inner(root, false, true, true)?,
+    }
     let inventory = if matches!(target, Target::Vocab) {
         let path = root.join("tools/layering/mod_vocab_state.json");
         crate::rerun_if_changed(&path.display());
@@ -139,7 +148,13 @@ fn generate_output(
                 .map_err(|e| e.to_string())?;
             }
             for path in &generated_wire.sources {
-                crate::rerun_if_changed(&path.display());
+                // `track` watches the wire trait-role files individually; a
+                // directory entry here (the trait-roles directory) would make
+                // Cargo watch it recursively, and the role listing also
+                // carries the directory's README, which no generation reads.
+                if !path.is_dir() && path.extension().is_none_or(|ext| ext != "md") {
+                    crate::rerun_if_changed(&path.display());
+                }
             }
             let outputs = vec![
                 (host::AREAS_OUTPUT, generated.areas),
@@ -312,6 +327,17 @@ fn render_records_need_no_game_sources() {
 }
 
 pub(super) fn track(root: &Path, all_game: bool) -> Result<(), String> {
+    // The wire-host and test-fixture callers read the union of the per-target
+    // lists, so they watch the wire roles and the parts template too.
+    track_inner(root, all_game, true, true)
+}
+
+fn track_inner(
+    root: &Path,
+    all_game: bool,
+    wire_roles: bool,
+    parts_template: bool,
+) -> Result<(), String> {
     fn directory(path: &Path, extension: &str, recursive: bool) -> Result<(), String> {
         // Track the directory as well: adding a helper source or fragment changes the inputs.
         crate::rerun_if_changed(&path.display());
@@ -325,7 +351,38 @@ pub(super) fn track(root: &Path, all_game: bool) -> Result<(), String> {
         }
         Ok(())
     }
-    crate::rerun_if_changed(&root.join("crates/horizon-mod-vocab/src").display());
+    // The vocabulary sources generation reads, file by file: the index and
+    // schema walks parse every `.rs` under `src/`, the parts template is not
+    // Rust, and the wire trait roles are `.import`/`.export` files. Watching
+    // the directory itself would rerun generation for any file there, docs
+    // included, because Cargo fingerprints directories recursively. A new
+    // module arrives with an edit to a tracked parent file, and the scanned
+    // subdirectories watched below still watch their own listings.
+    fn vocabulary(root: &Path, wire_roles: bool, parts_template: bool) -> Result<(), String> {
+        fn walk(directory: &Path, wire_roles: bool) -> Result<(), String> {
+            for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.is_dir() {
+                    walk(&path, wire_roles)?;
+                } else if path.extension().is_some_and(|ext| {
+                    ext == "rs" || wire_roles && (ext == "import" || ext == "export")
+                }) {
+                    crate::rerun_if_changed(&path.display());
+                }
+            }
+            Ok(())
+        }
+        walk(&root.join("crates/horizon-mod-vocab/src"), wire_roles)?;
+        if parts_template {
+            crate::rerun_if_changed(
+                &root
+                    .join("crates/horizon-mod-vocab/src/parts/unions.rs.in")
+                    .display(),
+            );
+        }
+        Ok(())
+    }
+    vocabulary(root, wire_roles, parts_template)?;
     for retired in super::catalog::RETIRED {
         // Only while present: Cargo reruns a build script on every build for a path that doesn't
         // exist. One that appears fails the next generation, and every fresh build, such as CI's.
@@ -336,12 +393,28 @@ pub(super) fn track(root: &Path, all_game: bool) -> Result<(), String> {
     }
     directory(&root.join(super::catalog::DECLARATIONS), "rs", false)?;
     directory(&root.join(super::exports::DIRECTORY), "rs", false)?;
-    directory(
-        &root.join("crates/horizon-mod-vocab/src/parts"),
-        "rs",
-        false,
-    )?;
-    if all_game {
+    // The parts template and the installation-token listing are Vocab
+    // inputs; other targets reach the parts sources through the vocabulary
+    // walk above. The directory entry also watches the template's contents.
+    if parts_template {
+        directory(
+            &root.join("crates/horizon-mod-vocab/src/parts"),
+            "rs",
+            false,
+        )?;
+    }
+    let catalog = Catalog::load(root)?;
+    // Resolving a named hook outside `native_hooks/` scans every game file,
+    // so the watched tree widens exactly then (and always for the client,
+    // whose discovery reads the tree), never for the other targets.
+    let named_scan = catalog.hooks.iter().any(|hook| {
+        !super::dispatch::is_render(hook)
+            && hook.target.starts_with("horizon_client::game::")
+            && !hook
+                .target
+                .starts_with("horizon_client::game::native_hooks::")
+    });
+    if all_game || named_scan {
         directory(&root.join("crates/horizon-client/src/game"), "rs", true)?;
         crate::rerun_if_changed(&root.join("crates/horizon-client/src/game.rs").display());
     } else {
@@ -351,7 +424,13 @@ pub(super) fn track(root: &Path, all_game: bool) -> Result<(), String> {
             false,
         )?;
     }
-    for hook in Catalog::load(root)?.hooks {
+    for hook in catalog.hooks {
+        // `sources` filters render hooks out of every `generate` target, and
+        // the render generation watches `render.rs` itself; watching it here
+        // reran api+vocab generation for a file they never read.
+        if super::dispatch::is_render(&hook) {
+            continue;
+        }
         if let Some((krate, path)) = free_function_source(&hook.target) {
             let (module, _) = path.rsplit_once("::").ok_or("target missing module")?;
             let path = root
