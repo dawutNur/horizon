@@ -1076,7 +1076,9 @@ class InstallRustTests(unittest.TestCase):
                 path = Path(scratch) / name
                 path.write_text("#!/usr/bin/env bash\n" + body, newline="\n")
                 path.chmod(0o755)
-            env = {**os.environ, "HOSTED": "true", **env, "PATH": scratch + os.pathsep + os.environ["PATH"]}
+            # Not the runner this test runs on: no disk clean-up of the real machine, no writes to its job's env file.
+            outer = {k: v for k, v in os.environ.items() if k not in ("RUNNER_ENVIRONMENT", "GITHUB_ENV")}
+            env = {**outer, "HOSTED": "true", **env, "PATH": scratch + os.pathsep + os.environ["PATH"]}
             return subprocess.run([BASH, str(ROOT / "tools/ci/install_rust.sh"), *packages], env=env,
                                   capture_output=True, text=True, timeout=60)
 
