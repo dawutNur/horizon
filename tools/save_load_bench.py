@@ -882,8 +882,11 @@ def primary_key(keys):
     for suffix in PRIMARY_SUFFIXES:
         matches = [k for k in keys if k == suffix or k.endswith("." + suffix) or k.endswith(":" + suffix)]
         if matches:
-            # Prefer the shallowest (root-level) key.
-            matches.sort(key=lambda k: (k.count("."), len(k)))
+            # Prefer the shallowest (root-level) key. The key itself is the
+            # final tie-breaker: equal-depth, equal-length ties (e.g.
+            # load.ns_per_chunk vs save.ns_per_chunk) must not depend on
+            # set iteration order, which varies between processes.
+            matches.sort(key=lambda k: (k.count("."), len(k), k))
             best = matches[0]
             break
     return best
@@ -1015,6 +1018,9 @@ def do_compare(results_dir, min_pairs=4, write_summary=True):
     def finish(verdict, code):
         summary["verdict"] = verdict
         if write_summary:
+            # A missing/mistyped results dir must still yield the clean
+            # ERROR verdict above, not a FileNotFoundError traceback.
+            results_dir.mkdir(parents=True, exist_ok=True)
             (results_dir / "compare.json").write_text(json.dumps(summary, indent=2) + "\n")
         return verdict, code, summary
     print(f"results dir: {results_dir}")
@@ -1163,11 +1169,20 @@ def do_compare(results_dir, min_pairs=4, write_summary=True):
 
 
 def default_resources_src():
+    # No maintainer-specific absolute path: honour an explicit override,
+    # then this checkout's prepared resources, then a shared checkout under
+    # the current user's home. Falling back to the local path keeps the
+    # not-found error pointing at where resources are expected here.
+    env_src = os.environ.get("HORIZON_TEST_RESOURCES")
+    if env_src and Path(env_src).exists():
+        return env_src
     local = lab.RESOURCES
     if local.exists():
         return str(local)
-    shared = Path("/home/bob/Documents/horizon/.local/horizon-client") / lab.VERSION
-    return str(shared)
+    shared = Path.home() / "Documents/horizon/.local/horizon-client" / lab.VERSION
+    if shared.exists():
+        return str(shared)
+    return str(local)
 
 
 def resolve_base_sha(base_ref):
@@ -1182,21 +1197,24 @@ def rsync_src_arg(src):
     return str(src).rstrip("/") + "/"
 
 
-def resolve_provenance(skip_build, local_prov, remote_prov, parsed_sha, current_head, current_dirty):
-    """(branch_head, branch_dirty, source) for the binaries being measured.
+def resolve_provenance(skip_build, local_prov, remote_prov, parsed_sha, current_head, current_dirty, current_base_sha=None):
+    """(branch_head, branch_dirty, source, base_sha) for the binaries being measured.
 
     A --skip-build reuse is attributed to the checkout recorded at build time
     (box provenance first, then this results dir's manifest), verified against
     the binaries' current digests; without a match it is unknown, never the
-    current checkout.
+    current checkout. In particular the base commit comes from that verified
+    build provenance too: a freshly resolved merge-base says nothing about
+    binaries built earlier, so it is never substituted on reuse (unknown
+    instead when no verified provenance records it).
     """
     if not skip_build:
-        return current_head, current_dirty, "built-this-invocation"
+        return current_head, current_dirty, "built-this-invocation", current_base_sha
     if set(parsed_sha or {}) == {"base", "branch"}:
         for prov in (remote_prov, local_prov):
             if isinstance(prov, dict) and prov.get("binary_sha256") == parsed_sha and prov.get("branch_head"):
-                return prov["branch_head"], prov.get("branch_dirty"), "build-provenance"
-    return "unknown", None, "unknown"
+                return prov["branch_head"], prov.get("branch_dirty"), "build-provenance", prov.get("base_sha")
+    return "unknown", None, "unknown", None
 
 
 def cmd_run(args):
@@ -1216,7 +1234,10 @@ def cmd_run(args):
             "example": example,
             "package": package,
             "bench_tokens": bench_tokens,
-            "base_sha": base_sha,
+            # On --skip-build reuse the reused binaries predate any freshly
+            # resolved base, so keep the recorded base until the verified
+            # build provenance below replaces it (or marks it unknown).
+            "base_sha": manifest.get("base_sha") if args.skip_build else base_sha,
             "branch_head": "unknown" if args.skip_build else branch_head,
             "branch_dirty": None if args.skip_build else dirty,
             "provenance_source": "unknown" if args.skip_build else "built-this-invocation",
@@ -1288,7 +1309,10 @@ def cmd_run(args):
         if args.with_resources:
             src = args.resources_src or default_resources_src()
             if not Path(src).exists():
-                raise SystemExit(f"--with-resources: resources not found at {src}")
+                raise SystemExit(
+                    f"--with-resources: resources not found at {src}; "
+                    "prepare them in this checkout (.local/horizon-client) or pass --resources-src / set HORIZON_TEST_RESOURCES"
+                )
             ver = lab.VERSION
             remote_resources = f"~/.local/horizon-client/{ver}"
             # Create the destination first, then sync the source's contents
@@ -1361,12 +1385,16 @@ def cmd_run(args):
                 candidate = extract_json(out_p)
                 if isinstance(candidate, dict):
                     remote_prov = candidate
-        prov_head, prov_dirty, prov_source = resolve_provenance(
-            args.skip_build, manifest.get("build_provenance"), remote_prov, parsed, branch_head, dirty
+        prov_head, prov_dirty, prov_source, prov_base_sha = resolve_provenance(
+            args.skip_build, manifest.get("build_provenance"), remote_prov, parsed, branch_head, dirty, base_sha
         )
         manifest["branch_head"] = prov_head
         manifest["branch_dirty"] = prov_dirty
         manifest["provenance_source"] = prov_source
+        if args.skip_build:
+            # Label the reused pair with the base it was actually built
+            # against (verified provenance), never today's merge-base.
+            manifest["base_sha"] = prov_base_sha or "unknown"
         log(f"binary provenance: source={prov_source} branch_head={prov_head} branch_dirty={prov_dirty}")
         if not args.skip_build:
             prov = {
