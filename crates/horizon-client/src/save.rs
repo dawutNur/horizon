@@ -4560,8 +4560,12 @@ pub(crate) fn back_up_unreadable_player(path: &Path) {
     {
         // The same unreadable bytes already copied aside (by the load that
         // preceded this save, say) are not copied again under a later second's
-        // stamp: one copy of a given broken file is enough.
-        if let (Ok(bytes), Some(parent)) = (fs::read(path), path.parent()) {
+        // stamp: one copy of a given broken file is enough. The comparison
+        // reads through the load's bounded reader, so a source or a candidate
+        // backup past that bound is never read whole: the scan just misses,
+        // and an oversized source still gets the streaming copy below.
+        let max = Limits::saved().max_stored_bytes();
+        if let (Ok(bytes), Some(parent)) = (read_dat_bytes(path, max), path.parent()) {
             let prefix = format!("{stem}_corrupted_");
             if let Ok(entries) = fs::read_dir(parent) {
                 for entry in entries.flatten() {
@@ -4572,7 +4576,11 @@ pub(crate) fn back_up_unreadable_player(path: &Path) {
                             .path()
                             .symlink_metadata()
                             .is_ok_and(|m| m.file_type().is_symlink())
-                        && fs::read(entry.path()).is_ok_and(|seen| seen == bytes)
+                        && entry
+                            .path()
+                            .metadata()
+                            .is_ok_and(|m| m.len() == bytes.len() as u64)
+                        && read_dat_bytes(&entry.path(), max).is_ok_and(|seen| seen == bytes)
                     {
                         return;
                     }

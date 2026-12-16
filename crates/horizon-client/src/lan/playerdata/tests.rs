@@ -885,6 +885,52 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The dedup scan compares through the load's bounded reader: a source past
+/// that bound (and a planted candidate backup of the same oversized bytes)
+/// is not read whole to compare it, so the source is still copied aside by
+/// the streaming copy, next to the planted file.
+#[test]
+fn an_oversized_corrupted_file_is_copied_aside_without_a_dedup_read() {
+    let backups = |dir: &Path, uuid: u128| {
+        let stem = format!("{}_corrupted_", uuid_string(uuid));
+        let mut found: Vec<PathBuf> = std::fs::read_dir(path(dir, uuid).parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem))
+            .collect();
+        found.sort();
+        found
+    };
+    let dir = world("corrupted-guest-oversized");
+    save(&holding(46, "minecraft:diamond", 5), &dir);
+    let file = path(&dir, 46);
+    let oversized = horizon_core::nbt::Limits::saved().max_stored_bytes() as u64 + 1;
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
+    let planted = file.parent().unwrap().join(format!(
+        "{}_corrupted_2000-01-01_00-00-00.dat",
+        uuid_string(46)
+    ));
+    std::fs::File::create(&planted)
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
+    let mut g = guest();
+    g.uuid = 46;
+    assert!(!load(&mut g, &dir, &Default::default()));
+    let kept = backups(&dir, 46);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(
+        kept.iter()
+            .any(|p| p != &planted && p.metadata().unwrap().len() == oversized),
+        "{kept:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The owner's save writes their file once: its `.dat_old` is the file from before the save,
 /// not a copy the same save wrote a moment before.
 #[test]
