@@ -1499,7 +1499,9 @@ fn a_store_starting_with_a_form_feed_is_refused() {
     let root = scratch("form-feed-store");
     let data = root.join("data");
     put(&data.join(FILE), "\x0c{\"instances\":{}}");
-    assert!(Store::load(&data).unwrap_err().contains("expected a JSON object"));
+    assert!(Store::load(&data)
+        .unwrap_err()
+        .contains("expected a JSON object"));
     put(&data.join(FILE), " \t\r\n{\"instances\":{}}");
     assert!(Store::load(&data).unwrap().instances.is_empty());
     fs::remove_dir_all(&root).unwrap();
