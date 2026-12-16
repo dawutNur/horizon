@@ -522,7 +522,7 @@ pub struct Pin {
 /// from-slice path reports none for arrays): lists here are known to run to dozens of tags
 /// and a tag's files to its platform assets, and re-growing those `Vec`s per element is
 /// wasted allocation traffic. When a length is reported (serde_json's `Value` path), it is
-/// used exactly, as `Vec`'s own visitor does.
+/// capped as `Vec`'s own visitor caps it (1 MiB of elements), never trusted verbatim.
 struct Reserved<T, const HINT: usize>(Vec<T>);
 
 impl<'de, T, const HINT: usize> Deserialize<'de> for Reserved<T, HINT>
@@ -545,7 +545,16 @@ where
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-                let mut vec = Vec::with_capacity(seq.size_hint().unwrap_or(HINT));
+                // Mirror serde's `Vec` visitor (`size_hint::cautious`): a reported hint is
+                // capped so the preallocation stays within 1 MiB of elements. Only when
+                // none is reported does `HINT` apply.
+                let hint = seq.size_hint().unwrap_or(HINT);
+                let capacity = if std::mem::size_of::<T>() == 0 {
+                    0
+                } else {
+                    std::cmp::min(hint, (1024 * 1024) / std::mem::size_of::<T>())
+                };
+                let mut vec = Vec::with_capacity(capacity);
                 while let Some(elem) = seq.next_element()? {
                     vec.push(elem);
                 }
