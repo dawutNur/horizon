@@ -26,6 +26,7 @@ Usage: horizon-prepare [--prepare] [--server-jar PATH] [--minecraft-dir PATH] [-
        horizon-prepare fonts [--minecraft-dir PATH] [--version-json PATH] [--assets-dir PATH] [--root PATH] [--output PATH]
        horizon-prepare packs [--minecraft-dir PATH] [--version-json PATH] [--assets-dir PATH] [--root PATH] [--output PATH]
        horizon-prepare languages [--minecraft-dir PATH] [--version-json PATH] [--assets-dir PATH] [--root PATH] [--output PATH]
+       horizon-prepare bundle [--root PATH] [--output PATH] [--to FILE]
 
   --prepare             Import the pinned game files from your own copy first
   --server-jar PATH     The pinned server jar you downloaded yourself
@@ -75,6 +76,12 @@ Full preparation also imports all four after extracting the client JAR's placeho
 horizon-prepare sounds copies the pinned version's sounds (about 380 MB) from the official
 launcher's asset store into the same folder, checking every file. It is optional: without it the
 game is silent. Nothing is downloaded; it needs the version played once from the official launcher.
+
+horizon-prepare bundle packs the prepared resources (or --output's) into one file for a phone,
+which can't prepare them itself: --to FILE, default horizon-resources-<version>.zip in the current
+folder. Copy it into the game's folder on the phone; the game imports it at its next start and
+deletes it (docs/mobile-resources.md). It is your own copy of the game's files: keep it to
+yourself.
 ";
 
 /// The folder with research-lock.json: beside the executable in a release folder, else the
@@ -107,11 +114,20 @@ fn main() -> ExitCode {
     let mut complete = false;
     let mut json = false;
     let mut launch_api = false;
+    let mut bundle_to = None;
     let mut args = std::env::args_os().skip(1).peekable();
     let assets = args.next_if(|a| {
         matches!(
             a.to_str(),
-            Some("sounds" | "panorama" | "fonts" | "packs" | "languages" | "compile-exporters")
+            Some(
+                "sounds"
+                    | "panorama"
+                    | "fonts"
+                    | "packs"
+                    | "languages"
+                    | "compile-exporters"
+                    | "bundle"
+            )
         )
     });
     while let Some(arg) = args.next() {
@@ -153,6 +169,9 @@ fn main() -> ExitCode {
             "--java-home" => value("--java-home").map(|v| options.java_home = Some(v)),
             "--root" => value("--root").map(|v| root = Some(v)),
             "--output" => value("--output").map(|v| options.output = Some(v)),
+            "--to" if assets.as_deref().and_then(|a| a.to_str()) == Some("bundle") => {
+                value("--to").map(|v| bundle_to = Some(v))
+            }
             "--check" if inline.is_none() => {
                 check = true;
                 Ok(())
@@ -239,6 +258,7 @@ fn main() -> ExitCode {
         }
     };
     let result = match assets.as_deref().and_then(|a| a.to_str()) {
+        Some("bundle") => bundle(&options, bundle_to, &log),
         Some("compile-exporters") => horizon_prepare::compile_exporters(&options, &log)
             .inspect(|dir| log(&dir.display().to_string())),
         Some(kind @ ("sounds" | "panorama" | "fonts" | "packs" | "languages")) => {
@@ -301,6 +321,27 @@ fn complete_resources(
         "the resources are not complete: {}",
         lacking.join("; ")
     ))
+}
+
+/// `bundle`: the prepared resources into one file for a phone.
+fn bundle(
+    options: &horizon_prepare::Options,
+    to: Option<PathBuf>,
+    log: horizon_prepare::Log,
+) -> Result<PathBuf, String> {
+    let lock = horizon_prepare::artifacts::Lock::read(&options.root)?;
+    let resources =
+        horizon_prepare::resources_dir(&options.root, &lock.version, options.output.as_deref());
+    let out =
+        to.unwrap_or_else(|| PathBuf::from(horizon_prepare::bundle::file_name(&lock.version)));
+    let packed = horizon_prepare::bundle::pack(&resources, &lock.version, &out, log)?;
+    log(&format!(
+        "Wrote {} ({} files, {:.0} MB): copy it into the game's folder on your phone",
+        out.display(),
+        packed.files,
+        packed.bytes as f64 / 1_000_000.0
+    ));
+    Ok(out)
 }
 
 /// `{"key": "text"}` on one line: `--progress json`'s `message` and `error` (docs/api/launch.md).
