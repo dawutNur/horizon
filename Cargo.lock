@@ -2591,6 +2591,7 @@ dependencies = [
  "horizon-theme",
  "horizon-threads",
  "horizon-world",
+ "if-addrs",
  "log",
  "miniz_oxide 0.8.9",
  "mio",
