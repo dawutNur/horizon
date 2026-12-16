@@ -21,11 +21,16 @@
 //! The output hash is SHA-256 over each phase's hash (itself over file
 //! index, length and contents/digests in fixture order). It is checked
 //! against a hash taken directly from the fixture bodies and across
-//! repeats: any mismatch exits non-zero. The scratch dir is
-//! `.launcher-download-bench-<pid>` under the cwd (`LAUNCHER_DOWNLOAD_BENCH_
-//! SCRATCH` overrides it, e.g. under `$HOME` on a testbox), removed on exit;
-//! the system temp dir is never used. Launcher-home env vars are pointed at
-//! scratch subdirs when unset before the downloader is built.
+//! repeats: any mismatch exits non-zero. The scratch dir is the dedicated
+//! subdir `.launcher-download-bench-<pid>` under the cwd, or under
+//! `LAUNCHER_DOWNLOAD_BENCH_SCRATCH` when that is set (e.g. under `$HOME`
+//! on a testbox); only that dedicated subdir is removed on exit, never
+//! the directory named by the env var itself. The system temp dir is
+//! never used. Launcher-home env vars are pointed at scratch subdirs when
+//! unset before the downloader is built. The default fixture includes one
+//! 33 MiB file, above `Config::default`'s 32 MiB segmented threshold, so
+//! `download_batch` exercises the probe/segmented `Range` transfer path;
+//! `--small` omits it to stay fast under callgrind.
 //!
 //! `--small` shrinks the fixture (21 files, ~1.25 MiB) so the binary runs
 //! fast enough under callgrind: `valgrind --tool=callgrind <binary>
@@ -59,7 +64,10 @@ fn size_classes(small: bool) -> Vec<(usize, usize)> {
     if small {
         vec![(16, 1 << 10), (4, 64 << 10), (1, 1 << 20)]
     } else {
-        vec![(512, 1 << 10), (32, 64 << 10), (4, 1 << 20)]
+        // The 33 MiB file clears `Config::default`'s 32 MiB segmented
+        // threshold (`downloads.rs`), so the probe + segmented Range
+        // transfer path executes in `download_batch`.
+        vec![(512, 1 << 10), (32, 64 << 10), (4, 1 << 20), (1, 33 << 20)]
     }
 }
 
@@ -400,21 +408,23 @@ impl Drop for Scratch {
 }
 
 fn scratch_root() -> (Scratch, bool) {
-    match std::env::var_os("LAUNCHER_DOWNLOAD_BENCH_SCRATCH") {
-        Some(path) if !path.is_empty() => {
-            let path = PathBuf::from(path);
-            std::fs::create_dir_all(&path).expect("create bench scratch");
-            (Scratch(path), true)
-        }
-        _ => {
-            let path = std::env::current_dir()
-                .expect("cwd")
-                .join(format!(".launcher-download-bench-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("create bench scratch");
-            (Scratch(path), false)
-        }
+    let (parent, from_env) = match std::env::var_os("LAUNCHER_DOWNLOAD_BENCH_SCRATCH") {
+        Some(path) if !path.is_empty() => (PathBuf::from(path), true),
+        _ => (std::env::current_dir().expect("cwd"), false),
+    };
+    // Always a dedicated subdir of the parent: `Scratch`'s Drop removes
+    // only this path, never the parent named by the env var, which may
+    // be a pre-populated directory (e.g. `$HOME` on a testbox).
+    let path = parent.join(format!(".launcher-download-bench-{}", std::process::id()));
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        panic!(
+            "bench scratch {} is a symlink; refusing to use it",
+            path.display()
+        );
     }
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).expect("create bench scratch");
+    (Scratch(path), from_env)
 }
 
 /// Point launcher-home env at scratch when unset, so nothing here can touch
@@ -466,8 +476,8 @@ fn main() -> ExitCode {
             "--help" | "-h" => {
                 println!(
                     "usage: launcher_download_bench [--json] [--repeats N|--repeats=N] [--small] [--help]\n\
-                     --small: 21 files (~1.25 MiB) for callgrind; default 548 files (~6.5 MiB)\n\
-                     scratch: LAUNCHER_DOWNLOAD_BENCH_SCRATCH or ./.launcher-download-bench-<pid> (cleaned up)"
+                     --small: 21 files (~1.25 MiB) for callgrind; default 549 files (~39.5 MiB, incl. one 33 MiB segmented-threshold file)\n\
+                     scratch: dedicated .launcher-download-bench-<pid> subdir under LAUNCHER_DOWNLOAD_BENCH_SCRATCH or ./ (only the subdir is cleaned up)"
                 );
                 return ExitCode::SUCCESS;
             }
