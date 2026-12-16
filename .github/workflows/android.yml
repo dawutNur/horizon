@@ -50,6 +50,10 @@ jobs:
       - name: Build the APK
         env:
           HORIZON_VERSION: 0.1.0-${{ github.run_number }}
+          # With the dependencies cached, the game's largest crates (horizon-client, horizon-gameplay,
+          # horizon-client-gameplay) compile at once at opt-level 3 and run the runner out of memory:
+          # it loses contact and the job dies with no log. Two at a time fits.
+          CARGO_BUILD_JOBS: 2
         run: python3 tools/android_apk.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
