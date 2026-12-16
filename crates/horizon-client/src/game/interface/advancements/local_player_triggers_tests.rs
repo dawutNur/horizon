@@ -42,15 +42,21 @@ fn guest_has(game: &Game<'_>, conn: u32, advancement: &str, criterion: &str) -> 
 
 /// One still move packet for `conn` in the fixture.
 fn still_move(game: &mut Game<'_>, conn: u32) {
-    game.lan.as_mut().unwrap().hub.update_guest(conn, |guest| {
-        guest.moves.push(horizon_client::lan::guest::GuestMove {
-            from: guest.position,
-            to: guest.position,
-            on_ground: false,
-            rests_on_ground: false,
-            boundary: None,
-        });
-    }).unwrap();
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .update_guest(conn, |guest| {
+            guest.moves.push(horizon_client::lan::guest::GuestMove {
+                from: guest.position,
+                to: guest.position,
+                on_ground: false,
+                horizontal_collision: false,
+                rests_on_ground: false,
+                boundary: None,
+            });
+        })
+        .unwrap();
 }
 
 /// The integrated local player (the serving host's owner, guest conn 12 in
@@ -125,19 +131,25 @@ fn integrated_owner_honey_slide_grants() {
         // honey block's side (`HoneyBlock` overlap: dx past 0.7375).
         game.tick_guests();
         game.world.game_time = 40;
-        game.lan.as_mut().unwrap().hub.update_guest(12, |guest| {
-            guest.position = [3.76, 64.0, 5.0];
-            if let Some(motion) = guest.motion.as_mut() {
-                motion.velocity.y = -1.0;
-            }
-            guest.moves.push(horizon_client::lan::guest::GuestMove {
-                from: [3.0, 64.0, 5.0],
-                to: guest.position,
-                on_ground: false,
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |guest| {
+                guest.position = [3.76, 64.0, 5.0];
+                if let Some(motion) = guest.motion.as_mut() {
+                    motion.velocity.y = -1.0;
+                }
+                guest.moves.push(horizon_client::lan::guest::GuestMove {
+                    from: [3.0, 64.0, 5.0],
+                    to: guest.position,
+                    on_ground: false,
+                    horizontal_collision: false,
                     rests_on_ground: false,
-                boundary: None,
-            });
-        }).unwrap();
+                    boundary: None,
+                });
+            })
+            .unwrap();
         game.tick_guests();
         assert!(
             guest_has(game, 12, "testmod:slid", "c"),
@@ -175,10 +187,15 @@ fn integrated_owner_death_by_a_zombie_grants() {
             .update_all(|guest| guest.advancements_loaded = true);
         // The owner's client has loaded the world, as a joined player's has
         // (`client_loaded` gates its hurt), with an expired load timeout.
-        game.lan.as_mut().unwrap().hub.update_guest(12, |guest| {
-            guest.loaded = true;
-            guest.load_timeout = 0;
-        }).unwrap();
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |guest| {
+                guest.loaded = true;
+                guest.load_timeout = 0;
+            })
+            .unwrap();
         let zombie_type = game
             .res
             .mob_types()
@@ -247,10 +264,15 @@ fn integrated_owner_totem_save_does_not_grant_killed_player() {
             .update_all(|guest| guest.advancements_loaded = true);
         // The owner's client has loaded the world, as a joined player's has
         // (`client_loaded` gates its hurt), with an expired load timeout.
-        game.lan.as_mut().unwrap().hub.update_guest(12, |guest| {
-            guest.loaded = true;
-            guest.load_timeout = 0;
-        }).unwrap();
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |guest| {
+                guest.loaded = true;
+                guest.load_timeout = 0;
+            })
+            .unwrap();
         game.as_guest(12, |game| {
             game.offhand = Some(horizon_client::items::ItemStack::new(
                 "minecraft:totem_of_undying",
@@ -341,6 +363,7 @@ fn a_guest_entering_a_block_still_grants_once() {
                     from: guest.position,
                     to: guest.position,
                     on_ground: false,
+                    horizontal_collision: false,
                     rests_on_ground: false,
                     boundary: None,
                 });
@@ -370,6 +393,7 @@ fn a_guest_entering_a_block_still_grants_once() {
                     from: guest.position,
                     to: guest.position,
                     on_ground: false,
+                    horizontal_collision: false,
                     rests_on_ground: false,
                     boundary: None,
                 });

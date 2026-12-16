@@ -4,3 +4,4 @@ horizon-client game::advancements::local_player_triggers_tests::a_guest_entering
 horizon-client game::advancements::local_player_triggers_tests::integrated_owner_death_by_a_zombie_grants lib daily resources
 horizon-client game::advancements::local_player_triggers_tests::integrated_owner_enter_block_grants lib daily resources
 horizon-client game::advancements::local_player_triggers_tests::integrated_owner_honey_slide_grants lib daily resources
+horizon-client game::advancements::local_player_triggers_tests::integrated_owner_totem_save_does_not_grant_killed_player lib daily resources

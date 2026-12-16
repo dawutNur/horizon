@@ -314,14 +314,14 @@ impl CombatTracker {
         let marks = (self.pending.len(), self.pending_direct.len());
         self.noted_since.get_or_insert(marks);
     }
-    /// `CombatTracker.getKiller`'s credited attacker: the entity that last
-    /// hurt the body, within a hundred ticks of the hurt.
     /// Whether `entity_killed_player` already fired for this death (the
     /// owner's drain in `record_combat`); `guest_die` then owes
     /// the integrated owner nothing more.
     pub(in crate::game) fn killed_player_already_fired(&self) -> bool {
         self.killed_player_fired
     }
+    /// `CombatTracker.getKiller`'s credited attacker: the entity that last
+    /// hurt the body, within a hundred ticks of the hurt.
     pub(super) fn kill_credit(&self, now: i64) -> Option<u32> {
         let ((id, _), at) = self.last_hurt_by.as_ref()?;
         (now - at <= 100).then_some(*id)
@@ -1003,13 +1003,13 @@ impl Game<'_> {
                 "chat.square_brackets",
                 &[Text::translate(&format!("{key}.link"), &[])],
             )
-            .with_style(&Style {
-                click: Some(ClickEvent::OpenUrl(
-                    "https://bugs.mojang.com/browse/MCPE-28723".into(),
-                )),
-                hover: Some(std::sync::Arc::new(Text::literal("MCPE-28723"))),
-                ..Style::default()
-            });
+                .with_style(&Style {
+                    click: Some(ClickEvent::OpenUrl(
+                        "https://bugs.mojang.com/browse/MCPE-28723".into(),
+                    )),
+                    hover: Some(std::sync::Arc::new(Text::literal("MCPE-28723"))),
+                    ..Style::default()
+                });
             return Text::translate(&format!("{key}.message"), &[me, link]);
         }
         // `getLocalizedDeathMessage`: the causing entity's name, or the
