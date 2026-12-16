@@ -380,9 +380,11 @@ fn read(path: &Path) -> Option<World> {
                     .and_then(|m| m.modified())
                     .ok();
                 changed?;
-                if !has_icon {
-                    has_icon = path.join("icon.png").is_file();
-                }
+            }
+            // Likewise for the icon, independently: a case variant beside
+            // an exact level.dat must not be missed.
+            if !has_icon {
+                has_icon = path.join("icon.png").is_file();
             }
             let mut total = 0u64;
             for entry in &entries {
