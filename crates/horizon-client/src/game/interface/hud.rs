@@ -63,6 +63,7 @@ impl Game<'_> {
         self.draw_debug_overlay(batch, size);
         self.frame_graph
             .draw(self.settings.horizon.overlay, batch, &self.gui.atlas);
+        self.draw_touch_controls(batch);
         self.draw_pad_over_hud(batch);
     }
     #[cfg(test)]

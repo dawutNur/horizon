@@ -1592,6 +1592,8 @@ pub enum Page {
     ControllerRadialName,
     /// The list of every action for one of its slots.
     ControllerRadialPick,
+    /// The Graphics API row's list of renderers (`graphics_ui::ApiPickScreen`).
+    GraphicsApiPick,
     Extras,
     /// PvP & HUD (`pvp`): the extras a PvP player sets, on their own page.
     Pvp,
@@ -1933,6 +1935,8 @@ pub struct OptionsUi {
     radial: shell::Shell<crate::radial_editor::RadialScreen>,
     /// The list of actions for one of the radial menu's slots.
     radial_pick: shell::Shell<crate::radial_editor::PickScreen>,
+    /// The Graphics API row's list of renderers.
+    api_pick: shell::Shell<crate::graphics_ui::ApiPickScreen>,
     /// Shaders: the shader packs and the picked one's options, on the settings shell.
     shader: shell::Shell<crate::shader_ui::ShaderScreen>,
     /// Pack Options, on the settings shell, and the packs' Polytone config entries by pack id
@@ -2039,6 +2043,7 @@ impl Default for OptionsUi {
             extras: Default::default(),
             radial: Default::default(),
             radial_pick: Default::default(),
+            api_pick: Default::default(),
             shader: Default::default(),
             pack_options: Default::default(),
             pack_configs: Default::default(),
@@ -2623,6 +2628,7 @@ impl OptionsUi {
             Page::ControllerRadial => "horizon.pages.controller_radial",
             Page::ControllerRadialName => "horizon.radial.name_title",
             Page::ControllerRadialPick => "horizon.radial.pick_title",
+            Page::GraphicsApiPick => "options.videoTitle",
             Page::Extras => "horizon.pages.extras",
             Page::Pvp => "horizon.pages.pvp",
             Page::Credits => "credits_and_attribution.screen.title",

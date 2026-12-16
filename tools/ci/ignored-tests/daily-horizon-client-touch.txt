@@ -1,0 +1,3 @@
+# The daily tests of horizon-client's touch input: each is #[ignore = "daily"] in its source and runs once a day in
+# the daily run, where it must pass (README.md). Rows: PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::pad::touch_tests::a_thumb_on_the_joystick_walks_and_a_drag_elsewhere_turns_the_view lib daily resources
