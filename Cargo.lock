@@ -2353,6 +2353,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "horizon-game",
+ "jni 0.21.1",
  "log",
  "winit",
 ]

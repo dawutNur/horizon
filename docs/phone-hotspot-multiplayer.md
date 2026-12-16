@@ -33,6 +33,10 @@ address on port 4445, which vanilla's listener hears too and phones that filter 
 listener lists one host and port once, so a player sees the world once. The code is
 `crates/horizon-client/src/lan/discovery.rs`.
 
+On Android, Wi-Fi drops multicast packets unless an app holds a `WifiManager.MulticastLock`. The app takes one
+at start (`crates/horizon-android/src/multicast.rs`, with the manifest's `CHANGE_WIFI_MULTICAST_STATE`) and holds
+it while it runs, so the multiplayer screen hears announcements.
+
 The join address hint is a Horizon extra (`horizon-extras`) and shows only on Android and iOS, where there is
 no vanilla look to keep (`game/network/lan/publish_message.rs`).
 
