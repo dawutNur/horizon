@@ -181,7 +181,16 @@ pub enum HardwareTier {
     Medium,
     /// Discrete GPU with > 16 GiB RAM (or unknown RAM).
     High,
+    /// A phone or tablet (Android, iOS) on Vulkan or Metal with more than 4 GiB RAM.
+    Mobile,
+    /// A phone or tablet on OpenGL ES, a software rasterizer or 4 GiB RAM or less.
+    MobileLow,
 }
+
+/// Whether this build runs on a phone or tablet, where the frame costs battery and heat as
+/// much as time: first launch starts there from [`HardwareTier::Mobile`] or
+/// [`HardwareTier::MobileLow`], and the graphics screen leaves out the desktop's window rows.
+pub const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
 fn is_legacy_intel_hd(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -199,6 +208,11 @@ fn is_legacy_intel_hd(name: &str) -> bool {
 
 /// Classifies the active GPU adapter + system RAM into a first-launch tier.
 pub fn detect_hardware_tier(info: &wgpu::AdapterInfo, ram_bytes: Option<u64>) -> HardwareTier {
+    tier_on(info, ram_bytes, MOBILE)
+}
+
+/// [`detect_hardware_tier`] on a phone or tablet (`mobile`) or a desktop.
+fn tier_on(info: &wgpu::AdapterInfo, ram_bytes: Option<u64>, mobile: bool) -> HardwareTier {
     const GIB_4: u64 = 4 << 30;
     const GIB_8: u64 = 8 << 30;
     const GIB_16: u64 = 16 << 30;
@@ -206,6 +220,16 @@ pub fn detect_hardware_tier(info: &wgpu::AdapterInfo, ram_bytes: Option<u64>) ->
     let low_ram_8 = ram_bytes.is_some_and(|b| b <= GIB_8);
     let mid_ram_16 = ram_bytes.is_some_and(|b| b <= GIB_16);
 
+    if mobile {
+        let weak = info.backend == wgpu::Backend::Gl
+            || info.device_type == wgpu::DeviceType::Cpu
+            || low_ram_4;
+        return if weak {
+            HardwareTier::MobileLow
+        } else {
+            HardwareTier::Mobile
+        };
+    }
     if info.backend == wgpu::Backend::Gl
         || info.device_type == wgpu::DeviceType::Cpu
         || is_legacy_intel_hd(&info.name)
@@ -238,7 +262,33 @@ pub fn apply_first_launch_tier(tier: HardwareTier, s: &mut Settings) {
             apply_preset(Preset::Performance, s);
         }
         HardwareTier::Medium | HardwareTier::High => {}
+        // A phone starts from the desktop's low presets, then trades sharpness for steady
+        // frames and a cool device: Dynamic Resolution holds the target frame rate between the
+        // Resolution Scale floor and 100%, the frame cap sits at that target with VSync, and
+        // Battery Mode drops menus to 30 FPS.
+        HardwareTier::Mobile => {
+            apply_preset(Preset::Performance, s);
+            mobile_frame(s, 75, 60);
+        }
+        HardwareTier::MobileLow => {
+            apply_preset(Preset::FullPerformance, s);
+            mobile_frame(s, 50, 30);
+        }
     }
+}
+
+/// The frame a phone's first launch sets: a resolution floor of `floor` percent under Dynamic
+/// Resolution aiming at `fps`, capped at `fps` with VSync, and Battery Mode. The preset reads
+/// Custom after it: its resolution is no longer the preset's.
+fn mobile_frame(s: &mut Settings, floor: u32, fps: u32) {
+    s.max_fps = fps;
+    s.vsync = true;
+    let g = &mut s.horizon;
+    g.preset = Preset::Custom;
+    g.resolution_scale = floor;
+    g.dynamic_resolution = true;
+    g.target_fps = fps;
+    g.battery = true;
 }
 
 #[cfg(test)]
@@ -309,5 +359,53 @@ mod tier_tests {
         let mut s_high = Settings::default();
         apply_first_launch_tier(high, &mut s_high);
         assert_eq!(s_high.render_distance, 12);
+    }
+
+    #[test]
+    fn phones_start_at_a_steady_capped_frame_by_their_gpu() {
+        let vulkan = adapter(
+            "Adreno (TM) 740",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Vulkan,
+        );
+        let tier = tier_on(&vulkan, Some(8 << 30), true);
+        assert_eq!(tier, HardwareTier::Mobile);
+        let mut s = Settings::default();
+        apply_first_launch_tier(tier, &mut s);
+        assert_eq!((s.render_distance, s.simulation_distance), (8, 6));
+        assert_eq!((s.max_fps, s.vsync), (60, true));
+        let g = &s.horizon;
+        assert_eq!(g.preset, Preset::Custom);
+        assert!(g.entity_culling == EntityCullingMode::Asynchronous && !g.taa);
+        assert_eq!(
+            (g.resolution_scale, g.dynamic_resolution, g.target_fps),
+            (75, true, 60)
+        );
+        assert!(g.battery);
+
+        // OpenGL ES or 4 GiB: the lowest preset, a 50% floor and 30 FPS.
+        let gles = adapter(
+            "Mali-G52",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Gl,
+        );
+        let low_ram = adapter(
+            "Mali-G57",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Vulkan,
+        );
+        assert_eq!(tier_on(&gles, Some(6 << 30), true), HardwareTier::MobileLow);
+        assert_eq!(
+            tier_on(&low_ram, Some(4 << 30), true),
+            HardwareTier::MobileLow
+        );
+        let mut s = Settings::default();
+        apply_first_launch_tier(HardwareTier::MobileLow, &mut s);
+        assert_eq!((s.render_distance, s.max_fps), (6, 30));
+        assert!(s.horizon.opaque_ice);
+        assert_eq!((s.horizon.resolution_scale, s.horizon.target_fps), (50, 30));
+
+        // The same GPU on a desktop keeps the desktop's tiers.
+        assert_eq!(tier_on(&vulkan, Some(8 << 30), false), HardwareTier::Low);
     }
 }

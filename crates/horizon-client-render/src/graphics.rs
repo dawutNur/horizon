@@ -259,8 +259,8 @@ impl PresentMode {
 }
 
 /// The graphics API the renderer runs on. Windows picks Vulkan, DirectX 12 or
-/// OpenGL; Linux picks Vulkan or OpenGL; macOS always uses its one backend
-/// (Metal). Applies at the next start.
+/// OpenGL; Linux and Android pick Vulkan or OpenGL (OpenGL ES on Android); macOS
+/// and iOS always use their one backend (Metal). Applies at the next start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GraphicsApi {
     /// Vulkan, then DirectX 12 (Windows), then OpenGL when neither has a surface, adapter or device.
@@ -279,7 +279,7 @@ impl GraphicsApi {
         GraphicsApi::OpenGl,
     ];
     /// The APIs this system offers, in the order the setting cycles through
-    /// them: DirectX 12 is Windows' third backend, and macOS has no choice.
+    /// them: DirectX 12 is Windows' third backend, and macOS and iOS have no choice.
     pub fn choices() -> &'static [GraphicsApi] {
         const WINDOWS: [GraphicsApi; 4] = [
             GraphicsApi::Auto,
@@ -292,7 +292,7 @@ impl GraphicsApi {
         const MACOS: [GraphicsApi; 1] = [GraphicsApi::Auto];
         if cfg!(windows) {
             &WINDOWS
-        } else if cfg!(target_os = "macos") {
+        } else if cfg!(any(target_os = "macos", target_os = "ios")) {
             &MACOS
         } else {
             &LINUX
@@ -311,6 +311,8 @@ impl GraphicsApi {
             GraphicsApi::Auto => "Auto",
             GraphicsApi::Vulkan => "Vulkan",
             GraphicsApi::Dx12 => "DirectX 12",
+            // Android's drivers offer OpenGL's embedded profile, which wgpu's GL backend runs on.
+            GraphicsApi::OpenGl if cfg!(target_os = "android") => "OpenGL ES",
             GraphicsApi::OpenGl => "OpenGL",
         }
     }
@@ -1541,7 +1543,9 @@ impl Graphics {
 
 #[path = "graphics_preset.rs"]
 mod preset;
-pub use preset::{HardwareTier, apply_first_launch_tier, apply_preset, detect_hardware_tier};
+pub use preset::{
+    HardwareTier, MOBILE, apply_first_launch_tier, apply_preset, detect_hardware_tier,
+};
 
 #[cfg(test)]
 mod tests {

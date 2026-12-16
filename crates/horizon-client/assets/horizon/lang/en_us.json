@@ -1372,5 +1372,13 @@
   "%s → %s": "%s → %s",
   "Measuring…": "Measuring…",
   "%s FPS · %s low · %s ms · %s score": "%s FPS · %s low · %s ms · %s score",
-  "Settings: %s. Results: average FPS, 1%% low FPS, loading time, and relative score.": "Settings: %s. Results: average FPS, 1%% low FPS, loading time, and relative score."
+  "Settings: %s. Results: average FPS, 1%% low FPS, loading time, and relative score.": "Settings: %s. Results: average FPS, 1%% low FPS, loading time, and relative score.",
+  "Renderers": "Renderers",
+  "Current": "Current",
+  "OpenGL ES": "OpenGL ES",
+  "The renderer the game draws with. Applies at the next start.": "The renderer the game draws with. Applies at the next start.",
+  "The best renderer this device has, falling back where it fails.": "The best renderer this device has, falling back where it fails.",
+  "Fastest on most GPUs and phones.": "Fastest on most GPUs and phones.",
+  "Windows' own renderer, for drivers whose Vulkan misbehaves.": "Windows' own renderer, for drivers whose Vulkan misbehaves.",
+  "For older GPUs without a working Vulkan driver.": "For older GPUs without a working Vulkan driver."
 }
