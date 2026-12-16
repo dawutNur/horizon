@@ -128,7 +128,7 @@ fn ensure_idle(source: &Roots) -> Result<(), String> {
         .map_err(|e| format!("Couldn't check for background servers: {e}"))?;
     if !services.is_empty() {
         return Err(format!(
-            "Turn off running in the background on the Servers page, or run `horizon-server --dir <server folder> service uninstall` (add --system for a system service), before moving data: {}",
+            "Turn off running in the background on the Servers page before moving data: {}",
             services.join(", ")
         ));
     }

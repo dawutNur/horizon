@@ -221,6 +221,9 @@ struct Crash {
     copied: bool,
     /// The game refused its folder leases before it started (exit 78): no game log exists.
     leases_refused: bool,
+    /// The game refused its prepared resources: the version to prepare again, and the instance
+    /// to start once that is done ("Prepare again").
+    prepare: Option<(String, Option<String>)>,
 }
 
 /// What the Prepare error's notice offers to do about it.
@@ -551,6 +554,10 @@ struct Launcher {
     pre_launch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Play was pressed on a version not prepared yet: it starts once this preparation ends well.
     play_when_prepared: Option<(String, String)>,
+    /// The version the launcher prepared again on its own after the game refused its resources.
+    /// Another such crash of it shows the crash notice with "Prepare again" instead, so a
+    /// preparation that can't help never loops.
+    auto_prepared: Option<String>,
     /// Join a friend: the code typed on the Play page, and the one the game
     /// starting now joins.
     friend_code: line_edit::LineEdit,

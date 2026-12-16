@@ -263,6 +263,7 @@ impl Launcher {
             starting_instance: None,
             pre_launch_stop: None,
             play_when_prepared: None,
+            auto_prepared: None,
             friend_code: line_edit::LineEdit::new(String::new(), 256, 32),
             friend_focused: false,
             window_width: 0.,

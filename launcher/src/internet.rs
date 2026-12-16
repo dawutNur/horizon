@@ -349,9 +349,8 @@ impl Launcher {
                         "Tailscale is installed. Sign in with your own account in Tailscale (Horizon never sees it), then come back here.",
                     )))
                     .when(cfg!(target_os = "linux"), |d| {
-                        d.child(line(trf(
-                            "On Linux, run `{cmd}` in a terminal and open the link it prints.",
-                            &[("cmd", tailscale::LINUX_LOGIN)],
+                        d.child(line(tr(
+                            "On Linux, Sign in asks for your password to start Tailscale, then opens its sign-in page.",
                         )))
                     })
                     .child(div().flex().gap(px(8.)).child(sign_in).child(check));

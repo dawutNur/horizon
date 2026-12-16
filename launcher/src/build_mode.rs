@@ -559,6 +559,7 @@ impl Launcher {
                                     .map(|id| self.switch_off_button(id, cx)),
                             )
                             .children(self.refusal_button(e, cx))
+                            .children(self.install_tools_button(e, cx))
                             .child(
                                 button("native-copy-error", tr("Copy error"), Kind::Ghost, &t)
                                     .on_click(move |_: &ClickEvent, _, cx| {
@@ -635,6 +636,42 @@ impl Launcher {
                 ))
             }
         })
+    }
+
+    /// Linux lacks the system's build tools: Install adds them with the distribution's package
+    /// manager (the system asks for the password), then builds again.
+    fn install_tools_button(&self, error: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let command = horizon_launcher::rust_toolchain::tools_install_command(error)?.to_owned();
+        Some(
+            button(
+                "native-install-tools",
+                tr("Install"),
+                Kind::Primary,
+                &self.theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let command = command.clone();
+                this.native_error = Some(tr("Installing the build tools…").into());
+                let work = cx.background_executor().spawn(async move {
+                    horizon_launcher::rust_toolchain::install_tools(&command)
+                });
+                cx.spawn(async move |this, cx| {
+                    let installed = work.await;
+                    let _ = this.update(cx, |this, cx| {
+                        match installed {
+                            Ok(()) => {
+                                this.native_error = None;
+                                this.build_native();
+                            }
+                            Err(e) => this.native_error = Some(e),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            })),
+        )
     }
 
     /// The button that switches a mod that stopped the build off, as its row's menu does.

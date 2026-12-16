@@ -1132,11 +1132,13 @@ fn link(full: bool) -> Result<(), String> {
     };
     match std::env::consts::OS {
         // `xcode-select -p` only says where they are; running `cc` without them would open
-        // Apple's install dialog by surprise.
-        "macos" if !ok("xcode-select", &["-p"]) => Err(
-            "Native mods need Apple's Command Line Tools to link the game. Run `xcode-select --install` in Terminal, then build again."
-                .into(),
-        ),
+        // Apple's install dialog by surprise, so the build opens it itself, and says so.
+        "macos" if !ok("xcode-select", &["-p"]) => Err(if ok("xcode-select", &["--install"]) {
+            "Native mods need Apple's Command Line Tools to link the game. Apple's installer is open: finish it, then build again."
+        } else {
+            "Native mods need Apple's Command Line Tools to link the game, and Apple's installer didn't open. Install Xcode or its Command Line Tools from the App Store, then build again."
+        }
+        .into()),
         "linux" => linux_needs(
             ok,
             &fs::read_to_string("/etc/os-release").unwrap_or_default(),
@@ -1225,30 +1227,30 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
             .chain(like.split_whitespace())
             .any(|n| names.contains(&n))
     };
-    let apt = if full {
-        "sudo apt install build-essential pkg-config libasound2-dev libudev-dev"
-    } else {
-        "sudo apt install build-essential"
-    };
+    // Each runs without questions: the system's password prompt (pkexec) is the player's yes.
     let command = if family(&["debian", "ubuntu"]) {
-        Some(apt)
+        Some(if full {
+            "apt-get install -y build-essential pkg-config libasound2-dev libudev-dev"
+        } else {
+            "apt-get install -y build-essential"
+        })
     } else if family(&["fedora", "rhel"]) {
         Some(if full {
-            "sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel systemd-devel"
+            "dnf install -y gcc pkgconf-pkg-config alsa-lib-devel systemd-devel"
         } else {
-            "sudo dnf install gcc glibc-devel"
+            "dnf install -y gcc glibc-devel"
         })
     } else if family(&["arch"]) && id != "steamos" {
         Some(if full {
-            "sudo pacman -S --needed base-devel alsa-lib systemd-libs"
+            "pacman -S --needed --noconfirm base-devel alsa-lib systemd-libs"
         } else {
-            "sudo pacman -S --needed base-devel"
+            "pacman -S --needed --noconfirm base-devel"
         })
     } else if family(&["suse", "opensuse"]) {
         Some(if full {
-            "sudo zypper install gcc pkg-config alsa-devel libudev-devel"
+            "zypper --non-interactive install gcc pkg-config alsa-devel libudev-devel"
         } else {
-            "sudo zypper install gcc glibc-devel"
+            "zypper --non-interactive install gcc glibc-devel"
         })
     } else {
         None
@@ -1263,13 +1265,56 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
                 .to_owned()
         }
         _ if id == "steamos" => "SteamOS ships without them and its system is read-only, so native mods can't be built on it yet.".to_owned(),
-        Some(command) => format!("Install them in a terminal, then build again:\n{command}"),
-        None => format!("Install them with your distribution's package manager, then build again (on Debian, Ubuntu or Mint: {apt})."),
+        Some(command) => format!(
+            "Install adds them (your system asks for your password), then the build starts again.\n{INSTALL_RUNS}{command}"
+        ),
+        None => "Install them with your distribution's package manager, then build again.".to_owned(),
     };
     Err(format!(
         "Native mods need these to build the game on Linux, and this computer lacks them: {}. {how}",
         missing.join(", ")
     ))
+}
+
+/// What starts the line of [`linux_needs`]' refusal that names the command its Install button runs.
+const INSTALL_RUNS: &str = "Install runs: ";
+
+/// The package manager command a refusal of [`linux_needs`] offers to run, if it names one.
+pub fn tools_install_command(error: &str) -> Option<&str> {
+    error
+        .lines()
+        .last()?
+        .strip_prefix(INSTALL_RUNS)
+        .filter(|_| error.starts_with("Native mods need these to build the game on Linux"))
+}
+
+/// Runs `command` (from [`tools_install_command`]) as root through pkexec, which asks for the
+/// player's password in the desktop's own prompt. Blocks until the package manager ends.
+pub fn install_tools(command: &str) -> Result<(), String> {
+    let output = Command::new("pkexec")
+        .args(command.split_whitespace())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("The system's password prompt (pkexec) didn't start: {e}"))?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        // pkexec: the prompt was dismissed (126) or the password not accepted (127).
+        Some(126 | 127) => {
+            Err("The build tools weren't installed: the password prompt was closed.".into())
+        }
+        _ => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let last = stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            Err(format!(
+                "The build tools weren't installed: {} {last}",
+                output.status
+            ))
+        }
+    }
 }
 
 /// Removes every toolchain, the native builds' Cargo homes and their scratch folder: the build
@@ -2181,8 +2226,9 @@ mod tests {
             e.contains("lacks them: ALSA's development files, libudev's development files."),
             "{e}"
         );
-        assert!(
-            e.ends_with("\nsudo apt install build-essential pkg-config libasound2-dev libudev-dev")
+        assert_eq!(
+            tools_install_command(&e),
+            Some("apt-get install -y build-essential pkg-config libasound2-dev libudev-dev")
         );
         // The headless server build needs none of those: only a C compiler and its headers.
         assert_eq!(
@@ -2196,6 +2242,7 @@ mod tests {
         let e = linux_needs(nothing, deck, true).unwrap_err();
         assert!(e.contains("a C compiler (cc), pkg-config, ALSA's"), "{e}");
         assert!(e.contains("SteamOS") && !e.contains("pacman"), "{e}");
+        assert_eq!(tools_install_command(&e), None);
         // Headless, the same system names only what it lacks: cc and the C library's headers.
         let e = linux_needs(nothing, deck, false).unwrap_err();
         assert!(e.contains("lacks them: a C compiler (cc)."), "{e}");
@@ -2211,14 +2258,15 @@ mod tests {
             "{e}"
         );
         let arch = linux_needs(nothing, "ID=endeavouros\nID_LIKE=arch\n", true).unwrap_err();
-        assert!(arch.contains("pacman -S --needed base-devel"), "{arch}");
+        assert!(
+            arch.contains("pacman -S --needed --noconfirm base-devel"),
+            "{arch}"
+        );
         let fedora = linux_needs(nothing, "ID=fedora\n", true).unwrap_err();
         assert!(fedora.contains("dnf install"), "{fedora}");
         let other = linux_needs(nothing, "ID=gentoo\n", true).unwrap_err();
-        assert!(
-            other.contains("package manager") && other.contains("apt install"),
-            "{other}"
-        );
+        assert!(other.contains("package manager"), "{other}");
+        assert_eq!(tools_install_command(&other), None);
         // NixOS's packages are in the store: a shell that lists them is the only way in (#5248).
         let nixos = linux_needs(nothing, "NAME=NixOS\nID=nixos\n", true).unwrap_err();
         assert!(nixos.contains("nix-shell"), "{nixos}");
@@ -2226,7 +2274,7 @@ mod tests {
             nixos.contains("lacks them: a C compiler (cc), pkg-config"),
             "{nixos}"
         );
-        assert!(!nixos.contains("apt install"), "{nixos}");
+        assert!(!nixos.contains("apt-get install"), "{nixos}");
         assert_eq!(linux_needs(|_: &str, _: &[&str]| true, mint, true), Ok(()));
     }
 

@@ -31,9 +31,6 @@ pub fn install_url() -> &'static str {
     }
 }
 
-/// The command that signs this computer in on Linux (it opens a link to finish in the browser).
-pub const LINUX_LOGIN: &str = "sudo tailscale up --operator=$USER";
-
 /// The `tailscale` command, wherever the installer put it.
 pub fn cli() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("HORIZON_LAUNCHER_TAILSCALE") {
@@ -180,16 +177,15 @@ pub fn parse_status(v: &Value) -> State {
     }
 }
 
-/// Opens the Tailscale app, where the player signs in (macOS and Windows; Linux has no app).
+/// Opens the Tailscale app, where the player signs in (macOS and Windows). Linux has no app:
+/// there [`linux_sign_in`] starts the sign-in.
 pub fn open_app() -> Result<(), String> {
     let result = if cfg!(target_os = "macos") {
         Command::new("open").args(["-a", "Tailscale"]).status()
     } else if cfg!(windows) {
         Command::new(r"C:\Program Files\Tailscale\tailscale-ipn.exe").status()
     } else {
-        return Err(format!(
-            "Run `{LINUX_LOGIN}` in a terminal and open the link it prints."
-        ));
+        return linux_sign_in();
     };
     match result {
         Ok(s) if s.success() => Ok(()),
@@ -197,6 +193,42 @@ pub fn open_app() -> Result<(), String> {
             Err("Tailscale's app didn't open: start it from your applications.".into())
         }
     }
+}
+
+/// Linux: runs `tailscale up --operator=<player>` as root through pkexec (the desktop's own
+/// password prompt), so this computer joins and the player may use the CLI from then on, and
+/// opens the sign-in link it prints in the browser. Returns once it started; it ends when the
+/// sign-in is finished.
+fn linux_sign_in() -> Result<(), String> {
+    use std::io::BufRead;
+    let cli = cli().ok_or("Tailscale isn't installed.")?;
+    let user = std::env::var("USER").map_err(|_| "Your user name isn't known (USER is unset).")?;
+    let mut child = Command::new("pkexec")
+        .arg(cli)
+        .arg("up")
+        .arg(format!("--operator={user}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("The system's password prompt (pkexec) didn't start: {e}"))?;
+    let stderr = child.stderr.take();
+    std::thread::spawn(move || {
+        let mut opened = false;
+        // Read to the end, so the command never writes into a closed pipe.
+        for line in stderr
+            .into_iter()
+            .flat_map(|e| std::io::BufReader::new(e).lines().map_while(Result::ok))
+        {
+            if let Some(url) = line.split_whitespace().find(|w| w.starts_with("https://")) {
+                if !opened {
+                    opened = Command::new("xdg-open").arg(url).spawn().is_ok();
+                }
+            }
+        }
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 // ----- The API --------------------------------------------------------------------------------------
