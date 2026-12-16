@@ -56,6 +56,8 @@ pub enum Item {
     Option(Opt),
     /// A switch this screen owns, not a vanilla option: it has no key in `Opt`.
     Switch(Switch),
+    /// A slider or choice this screen owns, like `Switch`.
+    Tune(Tune),
     /// Wait for a button to bind to this action.
     Bind(&'static str),
     ResetBinds,
@@ -72,6 +74,8 @@ pub enum Switch {
     BlockVibration,
     /// An Xbox One pad's impulse triggers buzz with its handles.
     ImpulseTriggers,
+    /// The left stick looks and the right one moves.
+    SwapSticks,
 }
 
 impl Switch {
@@ -79,12 +83,14 @@ impl Switch {
         match self {
             Switch::BlockVibration => "horizon.options.block_vibration",
             Switch::ImpulseTriggers => "horizon.options.impulse_triggers",
+            Switch::SwapSticks => "horizon.options.swap_sticks",
         }
     }
     fn on(self, s: &Settings) -> bool {
         match self {
             Switch::BlockVibration => s.controller.block_vibration,
             Switch::ImpulseTriggers => s.controller.impulse_triggers,
+            Switch::SwapSticks => s.controller.swap_sticks,
         }
     }
     fn toggle(self, s: &mut Settings) {
@@ -93,7 +99,103 @@ impl Switch {
             Switch::ImpulseTriggers => {
                 s.controller.impulse_triggers = !s.controller.impulse_triggers
             }
+            Switch::SwapSticks => s.controller.swap_sticks = !s.controller.swap_sticks,
         }
+    }
+}
+
+/// The advanced look settings: a choice and sliders the controller screen lists itself, outside
+/// the oversized `Opt` matches, as `Switch` does for tick boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tune {
+    /// How the stick's tilt becomes turning speed.
+    LookCurve,
+    /// Up and down speed as a share of left and right.
+    VerticalSpeed,
+    /// Turning speed while zoomed in.
+    ZoomSpeed,
+}
+
+impl Tune {
+    fn caption(self) -> &'static str {
+        match self {
+            Tune::LookCurve => "horizon.options.look_curve",
+            Tune::VerticalSpeed => "horizon.options.vertical_speed",
+            Tune::ZoomSpeed => "horizon.options.zoom_speed",
+        }
+    }
+    /// A slider's range and its stops, 5% apart.
+    fn range(self) -> Option<((f32, f32), u32)> {
+        match self {
+            Tune::LookCurve => None,
+            Tune::VerticalSpeed => Some((gamepad::VERTICAL_SPEED_RANGE, 35)),
+            Tune::ZoomSpeed => Some((gamepad::ZOOM_SPEED_RANGE, 18)),
+        }
+    }
+    fn amount(self, s: &Settings) -> f32 {
+        match self {
+            Tune::VerticalSpeed => s.controller.vertical_speed,
+            Tune::ZoomSpeed => s.controller.zoom_speed,
+            Tune::LookCurve => 0.0,
+        }
+    }
+    /// The slider's position, 0..1.
+    fn position(self, s: &Settings) -> Option<f32> {
+        let ((min, max), _) = self.range()?;
+        Some(((self.amount(s) - min) / (max - min)).clamp(0.0, 1.0))
+    }
+    /// Set the slider at `position`, on its nearest stop.
+    fn set(self, s: &mut Settings, position: f32) {
+        let Some(((min, max), steps)) = self.range() else {
+            return;
+        };
+        let stop = (position.clamp(0.0, 1.0) * steps as f32).round();
+        let value = min + (max - min) * stop / steps as f32;
+        // Whole percents, so the file reads 0.35 and not 0.35000002.
+        let value = (value * 100.0).round() / 100.0;
+        match self {
+            Tune::VerticalSpeed => s.controller.vertical_speed = value,
+            Tune::ZoomSpeed => s.controller.zoom_speed = value,
+            Tune::LookCurve => {}
+        }
+    }
+    /// The next (or previous) choice.
+    fn cycle(self, s: &mut Settings, back: bool) {
+        if self == Tune::LookCurve {
+            let all = gamepad::LookCurve::ALL;
+            let at = all.iter().position(|c| *c == s.controller.look_curve);
+            let at = at.unwrap_or(0);
+            let next = if back { at + all.len() - 1 } else { at + 1 };
+            s.controller.look_curve = all[next % all.len()];
+        }
+    }
+    fn value(self, s: &Settings) -> Value {
+        match self.position(s) {
+            Some(position) => Value::Slider {
+                position,
+                steps: self.range().map(|(_, steps)| steps),
+                text: format!("{}%", (self.amount(s) * 100.0).round()),
+            },
+            None => Value::Choice(lang::get(match s.controller.look_curve {
+                gamepad::LookCurve::Linear => "horizon.options.look_curve.linear",
+                gamepad::LookCurve::Standard => "horizon.options.look_curve.standard",
+                gamepad::LookCurve::Precise => "horizon.options.look_curve.precise",
+            })),
+        }
+    }
+    /// What the chosen curve does.
+    fn chosen(self, s: &Settings) -> Option<&'static str> {
+        (self == Tune::LookCurve).then_some(match s.controller.look_curve {
+            gamepad::LookCurve::Linear => {
+                "The view turns as fast as the stick is tilted: half way, half speed."
+            }
+            gamepad::LookCurve::Standard => {
+                "Gentle near the centre for small turns, full speed at the edge."
+            }
+            gamepad::LookCurve::Precise => {
+                "Very gentle near the centre for careful aiming, full speed at the edge."
+            }
+        })
     }
 }
 
@@ -170,6 +272,12 @@ fn switch(setting: Switch, text: &'static str) -> Setting {
         text,
     }
 }
+fn tune(tune: Tune, text: &'static str) -> Setting {
+    Setting {
+        item: Item::Tune(tune),
+        text,
+    }
+}
 fn info(info: Info, text: &'static str) -> Setting {
     Setting {
         item: Item::Info(info),
@@ -227,6 +335,27 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         option(
                             Opt::PadLookDeadzone,
                             "How far the right stick moves before the view turns. Raise it if the view drifts.",
+                        ),
+                    ],
+                ),
+                (
+                    "Advanced Look",
+                    vec![
+                        tune(
+                            Tune::LookCurve,
+                            "How the stick's tilt turns into turning speed.",
+                        ),
+                        tune(
+                            Tune::VerticalSpeed,
+                            "How fast the view turns up and down, compared with left and right.",
+                        ),
+                        tune(
+                            Tune::ZoomSpeed,
+                            "How fast the view turns while zoomed in with a spyglass.",
+                        ),
+                        switch(
+                            Switch::SwapSticks,
+                            "Look with the left stick and move with the right, for left-handed play.",
                         ),
                     ],
                 ),
@@ -424,6 +553,7 @@ impl Item {
             Item::Option(Opt::PadVibration) => Some(c.vibration),
             Item::Switch(Switch::BlockVibration) => Some(c.block_vibration),
             Item::Switch(Switch::ImpulseTriggers) => Some(c.impulse_triggers),
+            Item::Switch(Switch::SwapSticks) => Some(c.swap_sticks),
             Item::Option(Opt::PadPlayInBackground) => Some(c.play_in_background),
             Item::Option(Opt::PadAdaptiveTriggers) => Some(c.adaptive_triggers),
             Item::Option(Opt::PadInvertX) => Some(c.invert_x),
@@ -435,12 +565,15 @@ impl Item {
     fn slider(self, s: &Settings) -> Option<f32> {
         match self {
             Item::Option(o) => o.slider_position(s),
+            Item::Tune(tune) => tune.position(s),
             _ => None,
         }
     }
     /// A value stepped between `<` `>`: not a tick box, a slider or a press.
     fn steps(self, s: &Settings) -> bool {
-        matches!(self, Item::Option(_)) && self.switch(s).is_none() && self.slider(s).is_none()
+        matches!(self, Item::Option(_) | Item::Tune(_))
+            && self.switch(s).is_none()
+            && self.slider(s).is_none()
     }
 }
 
@@ -527,6 +660,10 @@ fn row(setting: Setting, s: &Settings, context: &Context) -> Row<Item> {
             Value::Switch(setting.on(s)),
         )
         .about(about),
+        Item::Tune(tune) => Row {
+            chosen: tune.chosen(s).map(lang::get),
+            ..Row::new(item, lang::get(tune.caption()), tune.value(s)).about(about)
+        },
         Item::Bind(action) => {
             let name = lang::get(gamepad::action_caption(action));
             let value = Value::Binding(binding(action, &s.controller, context.glyphs));
@@ -594,6 +731,12 @@ impl Screen for ControllerScreen {
                 setting.toggle(s);
                 vec![Output::Event(Event::Changed)]
             }
+            // The shell slides a slider; a press steps the curve.
+            Item::Tune(tune) if tune.range().is_none() => {
+                tune.cycle(s, back);
+                vec![Output::Event(Event::Changed)]
+            }
+            Item::Tune(_) => Vec::new(),
             Item::ResetBinds => {
                 s.controller.reset_bindings();
                 vec![Output::Event(Event::Changed)]
@@ -603,18 +746,21 @@ impl Screen for ControllerScreen {
         }
     }
     fn slide(&mut self, s: &mut Settings, item: Item, position: f32) {
-        if let Item::Option(o) = item {
-            o.set_slider(s, position);
+        match item {
+            Item::Option(o) => o.set_slider(s, position),
+            Item::Tune(tune) => tune.set(s, position),
+            _ => {}
         }
     }
     /// With the "Scroll wheel changes settings" extra, the wheel steps a value between `<` `>`;
     /// the other rows leave it to scroll the list.
     fn wheel_step(&mut self, s: &mut Settings, item: Item, back: bool) -> Option<Vec<Output>> {
-        let Item::Option(o) = item else {
-            return None;
-        };
         item.steps(s).then(|| {
-            o.cycle(s, back, self.framebuffer);
+            match item {
+                Item::Option(o) => o.cycle(s, back, self.framebuffer),
+                Item::Tune(tune) => tune.cycle(s, back),
+                _ => {}
+            }
             vec![
                 Output::Event(Event::ButtonClick),
                 Output::Event(Event::Changed),
@@ -1107,6 +1253,33 @@ mod tests {
         assert!((s.controller.look_deadzone - 0.79).abs() < 0.001);
     }
 
+    /// The advanced look rows: the curve steps through its choices, a speed slider moves 5% a
+    /// stop, and Swap Sticks ticks.
+    #[test]
+    fn the_advanced_look_rows_change_their_settings() {
+        let mut s = Settings::default();
+        let mut general = ui(Page::General);
+        general.set_focus(Some(Target::Row(Item::Tune(Tune::LookCurve))));
+        key(&mut general, &mut s, K::ArrowRight);
+        assert_eq!(s.controller.look_curve, gamepad::LookCurve::Precise);
+        key(&mut general, &mut s, K::ArrowRight);
+        assert_eq!(s.controller.look_curve, gamepad::LookCurve::Linear);
+        general.set_focus(Some(Target::Row(Item::Tune(Tune::VerticalSpeed))));
+        key(&mut general, &mut s, K::Enter);
+        key(&mut general, &mut s, K::ArrowLeft);
+        assert_eq!(s.controller.vertical_speed, 0.95);
+        let mut general = ui(Page::General);
+        general.set_focus(Some(Target::Row(Item::Tune(Tune::ZoomSpeed))));
+        key(&mut general, &mut s, K::Enter);
+        key(&mut general, &mut s, K::ArrowRight);
+        assert_eq!(s.controller.zoom_speed, 0.3);
+        assert!(label_of(&mut general, &s, Item::Tune(Tune::ZoomSpeed)).contains("30%"));
+        let mut general = ui(Page::General);
+        general.set_focus(Some(Target::Row(Item::Switch(Switch::SwapSticks))));
+        key(&mut general, &mut s, K::Enter);
+        assert!(s.controller.swap_sticks);
+    }
+
     /// Left and Right step a choice both ways, as `<` `>` show (#12332).
     #[test]
     fn left_and_right_step_a_choice_both_ways() {
@@ -1220,6 +1393,10 @@ mod tests {
                     lang::get(choice_description(opt, &settings.controller).unwrap());
                     opt.cycle(&mut settings, false, FB);
                 }
+            }
+            for _ in gamepad::LookCurve::ALL {
+                lang::get(Tune::LookCurve.chosen(&settings).unwrap());
+                Tune::LookCurve.cycle(&mut settings, false);
             }
             let context = Context::default();
             for which in [
