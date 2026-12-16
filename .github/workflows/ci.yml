@@ -307,8 +307,8 @@ jobs:
     name: native clippy (${{ matrix.os }})
     needs: verify-lint
     if: needs.verify-lint.outputs.rust != 'false'
-    # A fork has no Blacksmith account: GitHub's own macOS runner.
-    runs-on: ${{ github.repository != 'horizon-rust/horizon' && startsWith(matrix.runner, 'blacksmith-') && 'macos-15' || matrix.runner }}
+    # A fork has no Blacksmith account: GitHub's own runner of the same OS (matrix.os is its label).
+    runs-on: ${{ github.repository != 'horizon-rust/horizon' && matrix.os || matrix.runner }}
     timeout-minutes: 45
     permissions:
       contents: read
