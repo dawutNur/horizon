@@ -329,7 +329,9 @@ mod tests {
 
     /// One item tick with the moves worked out ahead leaves every item, and the level's random,
     /// as the tick that moves each item at its turn: items escaping a block (their own random),
-    /// floating in water, falling, and merging into a later item before its turn (whose move
+    /// floating in water, ending a move at the top of a bubble column they started above
+    /// (so the surfaces handed back from ahead are that column, not the empty scan at their
+    /// starting box), falling, and merging into a later item before its turn (whose move
     /// is then made at its turn).
     #[test]
     #[ignore = "daily"]
@@ -353,6 +355,7 @@ mod tests {
         let registry = game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
+        let bubble = registry.default_state("minecraft:bubble_column").unwrap();
         let mut escaping = Vec::new();
         for x in 0..16 {
             for z in 0..16 {
@@ -372,6 +375,18 @@ mod tests {
                     2 => {
                         let _ = game.spawn_item(stack(1), [fx, 66.0, fz], [0.0; 3], 0);
                         let _ = game.spawn_item(stack(5), [fx, 66.0, fz], [0.0; 3], 0);
+                    }
+                    3 => {
+                        // In air above the surface column at 65, falling into it this
+                        // move; iron, so no neighbouring stone stack merges it away
+                        // before its turn.
+                        game.world.set(x, 65, z, bubble).unwrap();
+                        let _ = game.spawn_item(
+                            ItemStack::new("minecraft:iron_ingot", 1),
+                            [fx, 66.0, fz],
+                            [0.0; 3],
+                            10,
+                        );
                     }
                     _ => {
                         let _ = game.spawn_item(stack(1), [fx, 67.0, fz], [0.1, 0.2, -0.1], 10);
