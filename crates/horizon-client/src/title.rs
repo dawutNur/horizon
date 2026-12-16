@@ -1109,7 +1109,7 @@ impl Title {
             | Some(PendingRealmsCreate::Upload { request, .. }) => {
                 self.realms_create = Some(request);
             }
-            _ => {}
+            Some(_) | None => {}
         }
     }
     /// Applies `mode` now, with no gating and no preparation: the tail of
