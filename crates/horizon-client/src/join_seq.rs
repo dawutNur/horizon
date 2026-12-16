@@ -1617,6 +1617,60 @@ mod tests {
     }
 
     #[test]
+    fn min_join_and_locate_follow_the_append_seam_from_ordered_lists() {
+        // A fresh batch appended before a larger older batch breaks the seam
+        // even though both halves are join-ordered on their own: the minimum
+        // is the older batch's first row, not this list's first row.
+        let mut older: JoinList<Entity> = (1..=4).map(entity).collect();
+        let older_joins: Vec<_> = older.iter().map(Joined::join_seq).collect();
+        let mut fresh: JoinList<Entity> = (5..=6).map(entity).collect();
+        fresh.append(&mut older);
+        assert_eq!(fresh.min_join(), Some(older_joins[0]));
+        for (index, owner) in fresh.iter().enumerate() {
+            assert_eq!(fresh.locate(owner.join), Some(index));
+        }
+        assert_eq!(fresh.locate(JoinSeq::MAX), None);
+        // The production shape of that seam is a spawns-first restore of a
+        // bound pass: a bound list reads the seam through its binding.
+        let journal = residency::Journal::default();
+        let mut list: JoinList<Entity> = (1..=4).map(entity).collect();
+        list.bind_residency(&journal, journal_owner(), |e| (e.value, e.join));
+        let older_joins: Vec<_> = list.iter().map(Joined::join_seq).collect();
+        let taken = list.lift();
+        list.push(entity(5));
+        list.push(entity(6));
+        list.restore(taken, RestoreOrder::SpawnsFirst);
+        assert_eq!(list.min_join(), Some(older_joins[0]));
+        for (index, owner) in list.iter().enumerate() {
+            assert_eq!(list.locate(owner.join), Some(index));
+        }
+        assert_eq!(list.locate(JoinSeq::MAX), None);
+    }
+
+    #[test]
+    fn min_join_and_locate_follow_put_back_and_insert_from_ordered_lists() {
+        // An old join put back out of place clears the fast path on its own;
+        // starting from an already swapped list would leave it already clear.
+        let mut list: JoinList<Entity> = (0..5).map(entity).collect();
+        let joins: Vec<_> = list.iter().map(Joined::join_seq).collect();
+        let front = list.remove(0);
+        list.put_back(3, front);
+        assert_eq!(list.min_join(), Some(joins[0]));
+        for (index, owner) in list.iter().enumerate() {
+            assert_eq!(list.locate(owner.join), Some(index));
+        }
+        // The same out-of-place placement through insert.
+        let mut list: JoinList<Entity> = (0..5).map(entity).collect();
+        let joins: Vec<_> = list.iter().map(Joined::join_seq).collect();
+        let front = list.remove(0);
+        list.insert(3, front);
+        assert_eq!(list.min_join(), Some(joins[0]));
+        for (index, owner) in list.iter().enumerate() {
+            assert_eq!(list.locate(owner.join), Some(index));
+        }
+    }
+
+    #[test]
     fn locate_keeps_binary_hit_selection_for_duplicate_joins() {
         let mut list: JoinList<_> = (0..16).map(entity).collect();
         let duplicate = list[13].clone();
