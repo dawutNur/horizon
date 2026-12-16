@@ -630,20 +630,25 @@ impl Game<'_> {
                         // the attacker the combat record resolved, if any.
                         if self.player.is_some() {
                             // A stashed view belongs to its own hurt: the
-                            // `Criterion` event carries that hurt's original,
-                            // dealt and blocked amounts, so match on them,
-                            // not the damage type alone (a dragon's breath
-                            // must not take an evoker fang's view, both
-                            // `indirect_magic` in one turn).
-                            let (view, effects) = self
+                            // `Criterion` event carries that hurt's dealt
+                            // and blocked amounts, so match on kind, dealt
+                            // and blocked, not the damage type alone (a
+                            // dragon's breath must not take an evoker
+                            // fang's view, both `indirect_magic` in one
+                            // turn). Deliberately not `original`: the
+                            // stash holds the amount `hurt_player_from`
+                            // was called with, before Easy/Hard difficulty
+                            // scaling, while the event's `original` is
+                            // after it. Stashes are in hurt order, so the
+                            // first match is this hurt; its `original` is
+                            // overwritten with the event's below, which is
+                            // what vanilla's `dealt` predicate reads.
+                            let (mut view, effects) = self
                                 .combat
                                 .criterion_views
                                 .iter()
                                 .position(|(v, _)| {
-                                    v.kind == name
-                                        && v.original == *original
-                                        && v.actual == *dealt
-                                        && v.blocked == *blocked
+                                    v.kind == name && v.actual == *dealt && v.blocked == *blocked
                                 })
                                 .map(|i| self.combat.criterion_views.remove(i))
                                 .map(|(view, effects)| (view, Some(effects)))
@@ -662,16 +667,35 @@ impl Game<'_> {
                                                     .map(|_| self.entity_view_of(target))
                                             })
                                         });
+                                    // The attacker resolved above is only
+                                    // the causing entity. For a hurt whose
+                                    // type names its projectile (`arrow`,
+                                    // `indirect_magic`'s cloud/potion, ...)
+                                    // or that noted a direct entity with no
+                                    // causing one, the direct entity is not
+                                    // the attacker: leave it unset (we hold
+                                    // no view of it here) and report the
+                                    // hurt indirect, rather than crediting
+                                    // the attacker as direct. Otherwise
+                                    // direct == causing (both the attacker's
+                                    // view, or both absent sourceless), so
+                                    // the hurt is direct.
+                                    let indirect =
+                                        horizon_client::health::names_its_projectile(&name)
+                                            || self
+                                                .combat
+                                                .pending_direct
+                                                .iter()
+                                                .any(|(t, _)| t == &name);
                                     (
                                         horizon_client::advancements::DamageView {
                                             kind: name.clone(),
-                                            direct: source_view.clone(),
-                                            // `DamageSource.isDirect` is
-                                            // direct == causing: the fallback
-                                            // sets both to the attacker's view,
-                                            // or neither for a sourceless hurt,
-                                            // so it is direct either way.
-                                            is_direct: true,
+                                            direct: if indirect {
+                                                None
+                                            } else {
+                                                source_view.clone()
+                                            },
+                                            is_direct: !indirect,
                                             source: source_view,
                                             original: *original,
                                             actual: *dealt,
@@ -680,6 +704,7 @@ impl Game<'_> {
                                         None,
                                     )
                                 });
+                            view.original = *original;
                             self.trigger_entity_hurt_player(&view, effects.as_deref());
                         }
                     }

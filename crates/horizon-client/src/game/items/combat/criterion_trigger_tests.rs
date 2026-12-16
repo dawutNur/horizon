@@ -308,3 +308,79 @@ fn entity_hurt_player_reads_effects_at_the_hurt_not_the_drain() {
         "levitation present at the hurt fired no entity_hurt_player"
     );
 }
+
+/// On Hard a skeleton's 4.0 arrow scales to a 6.0 `original` before the
+/// `Criterion` event, while the stashed view holds the pre-scaling 4.0:
+/// the hurt must still take its stashed (indirect) view, with `dealt`
+/// read from the event's 6.0, not fall back to an attacker-as-direct
+/// view evaluated with drain-time state.
+#[test]
+#[ignore = "daily"]
+fn entity_hurt_player_takes_the_stashed_view_after_difficulty_scaling() {
+    let mut game = game_with(&[
+        (
+            "test:scaled_indirect",
+            "minecraft:entity_hurt_player",
+            serde_json::json!({"damage": {"dealt": 6.0, "type": {"is_direct": false}}}),
+        ),
+        (
+            "test:scaled_direct",
+            "minecraft:entity_hurt_player",
+            serde_json::json!({"damage": {"dealt": 6.0, "type": {"is_direct": true}}}),
+        ),
+    ]);
+    game.world.health_rules.difficulty = horizon_world::food::Difficulty::Hard;
+    mob(&mut game, 42, "minecraft:skeleton", Vec3::new(2.5, 64.0, 0.5));
+    assert!(game.hurt_player_from(
+        4.0,
+        Some([2.5, 64.0, 0.5]),
+        "minecraft:arrow",
+        Some(Some(42)),
+        false,
+    ));
+    let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
+    game.record_combat(&events);
+    assert!(
+        game.adv.progress.has("test:scaled_indirect", "hit"),
+        "scaled arrow hurt missed its stashed indirect view"
+    );
+    assert!(
+        !game.adv.progress.has("test:scaled_direct", "hit"),
+        "scaled arrow hurt granted an is_direct: true criterion"
+    );
+}
+
+/// A hurt with no stashed view (`indirectMagic(cloud, dragon)` through
+/// `hurt_player_by`, the causing dragon noted as the attacker) reports
+/// the cloud, not the causing entity, as direct: `is_direct: false`.
+/// The fallback holds no view of the direct entity, so it must not
+/// credit the attacker as direct.
+#[test]
+#[ignore = "daily"]
+fn entity_hurt_player_fallback_view_is_indirect_for_indirect_magic() {
+    let mut game = game_with(&[
+        (
+            "test:indirect",
+            "minecraft:entity_hurt_player",
+            serde_json::json!({"damage": {"type": {"is_direct": false}}}),
+        ),
+        (
+            "test:direct",
+            "minecraft:entity_hurt_player",
+            serde_json::json!({"damage": {"type": {"is_direct": true}}}),
+        ),
+    ]);
+    mob(&mut game, 42, "minecraft:skeleton", Vec3::new(2.5, 64.0, 0.5));
+    game.note_attacker("minecraft:indirect_magic", 42);
+    game.hurt_player_by("minecraft:indirect_magic", 3.0);
+    let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
+    game.record_combat(&events);
+    assert!(
+        game.adv.progress.has("test:indirect", "hit"),
+        "indirect_magic fallback hurt was not reported indirect"
+    );
+    assert!(
+        !game.adv.progress.has("test:direct", "hit"),
+        "indirect_magic fallback hurt granted an is_direct: true criterion"
+    );
+}
