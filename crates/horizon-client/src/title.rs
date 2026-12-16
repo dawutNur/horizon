@@ -501,6 +501,29 @@ pub enum Action {
         selected: Vec<String>,
     },
 }
+
+/// A Realms-create side effect carried with a gated `set_mode` request. It
+/// runs only once that request's transition is admitted (`apply_mode` via
+/// the game settling it, or at once when ungated); a mod veto
+/// (`reject_requested`) drops it without touching `realms_create`, the
+/// Create form's temp pack folder, or any upload worker.
+pub enum PendingRealmsCreate {
+    /// Realms -> Create: install the tile's request (and the flags naming
+    /// Create's destination) only once Create actually opens.
+    Install(crate::realms::CreateWorldRequest),
+    /// Create -> Realms on Cancel: return to the reset screen's Realm and
+    /// remove the form's temp pack folder, only once Realms opens.
+    Cancel {
+        request: crate::realms::CreateWorldRequest,
+        pack_dir: Option<PathBuf>,
+    },
+    /// Create -> Realms on Create: start the settings upload only once
+    /// Realms opens.
+    Upload {
+        request: crate::realms::CreateWorldRequest,
+        world: crate::realms::CreatedWorld,
+    },
+}
 pub struct Title {
     rule_registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
     /// The screen shown. Code here changes it through `set_mode`.
@@ -510,6 +533,9 @@ pub struct Title {
     /// (`screen_opening`) and apply, so a mod's answer can keep it shut.
     pub gated: bool,
     requested: Option<Mode>,
+    /// The `requested` screen's `PendingRealmsCreate`, if any: committed by
+    /// `apply_requested`, restored/dropped by `reject_requested`.
+    pending_realms_create: Option<PendingRealmsCreate>,
     /// Direct Connection's address, synchronized with `options.txt`'s `lastServer`.
     pub last_server: String,
     /// `skipMultiplayerWarning`, synchronized with `options.txt` the same way.
@@ -1017,7 +1043,14 @@ impl Title {
     /// main title's first draw. A fresh vanilla `TitleScreen()` is a new
     /// `Title` here (unfaded by construction); the rare fresh entry on a
     /// reused `Title` calls `discard_title_fade` first.
-    pub fn set_mode(&mut self, mut mode: Mode) {
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.set_mode_with_pending(mode, None);
+    }
+    /// `set_mode` carrying a `PendingRealmsCreate`: the side effect runs
+    /// only if this transition is admitted (applied now, or by the game
+    /// settling the gated request); a veto leaves `realms_create`, the
+    /// Create form's resources and any upload worker untouched.
+    fn set_mode_with_pending(&mut self, mut mode: Mode, pending: Option<PendingRealmsCreate>) {
         if matches!(mode, Mode::Main) {
             self.request_folder = None;
         }
@@ -1027,8 +1060,56 @@ impl Title {
         }
         if self.gated && mode.id() != self.mode.id() {
             self.requested = Some(mode);
+            self.pending_realms_create = pending;
         } else {
             self.apply_mode(mode);
+            self.commit_pending_realms_create(pending);
+        }
+    }
+    /// Runs a pending side effect against the mode just applied.
+    fn commit_pending_realms_create(&mut self, pending: Option<PendingRealmsCreate>) {
+        match pending {
+            None => {}
+            Some(PendingRealmsCreate::Install(request)) => {
+                self.realms_create = Some(request);
+                self.create_return_to_main = false;
+                self.create_recreated = false;
+            }
+            Some(PendingRealmsCreate::Cancel { request, pack_dir }) => {
+                self.realms_create = None;
+                if let Some(dir) = pack_dir {
+                    // removeTempDataPackDir.
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                if let Mode::Realms(screen) = &mut self.mode {
+                    screen.cancel_create_world(request);
+                }
+            }
+            Some(PendingRealmsCreate::Upload { request, world }) => {
+                self.realms_create = None;
+                if let Mode::Realms(screen) = &mut self.mode {
+                    screen.start_create_world_upload(request, world);
+                }
+            }
+        }
+    }
+    /// The game admitted a gated request: apply its mode and run its
+    /// pending side effect against it.
+    pub fn apply_requested(&mut self, mode: Mode, pending: Option<PendingRealmsCreate>) {
+        self.apply_mode(mode);
+        self.commit_pending_realms_create(pending);
+    }
+    /// The game vetoed a gated request (`Cancel`): the current screen
+    /// stays, so restore the request it was carrying and drop the rest
+    /// (Install's request is dropped with the transition; Cancel's pack
+    /// folder and Upload's world stay with the form still on screen).
+    pub fn reject_requested(&mut self, pending: Option<PendingRealmsCreate>) {
+        match pending {
+            Some(PendingRealmsCreate::Cancel { request, .. })
+            | Some(PendingRealmsCreate::Upload { request, .. }) => {
+                self.realms_create = Some(request);
+            }
+            _ => {}
         }
     }
     /// Applies `mode` now, with no gating and no preparation: the tail of
@@ -1038,6 +1119,7 @@ impl Title {
     /// `Title` discards the fade first (`discard_title_fade`).
     pub fn apply_mode(&mut self, mode: Mode) {
         self.requested = None;
+        self.pending_realms_create = None;
         if mode.id() != self.mode.id() {
             self.clear_removed_children();
         }
@@ -1121,9 +1203,12 @@ impl Title {
     pub fn is_child_removed(&self, id: &str) -> bool {
         self.removed_children.contains(id)
     }
-    /// The screen `set_mode` left for the game to announce and apply.
-    pub fn take_requested(&mut self) -> Option<Mode> {
-        self.requested.take()
+    /// The screen `set_mode` left for the game to announce and apply, with
+    /// its pending side effect: the game applies it (`apply_requested`) or
+    /// vetoes it (`reject_requested`).
+    pub fn take_requested(&mut self) -> Option<(Mode, Option<PendingRealmsCreate>)> {
+        let mode = self.requested.take()?;
+        Some((mode, self.pending_realms_create.take()))
     }
     /// Supply the installed definitions for world creation.
     pub fn set_rule_registry(&mut self, registry: std::sync::Arc<crate::gamerules::RuleRegistry>) {
@@ -1250,6 +1335,7 @@ impl Title {
             mode,
             gated: false,
             requested: None,
+            pending_realms_create: None,
             last_server: String::new(),
             skip_multiplayer_warning: false,
             saves,
@@ -1544,19 +1630,29 @@ impl Title {
         row
     }
     fn cancel_create(&mut self) {
+        if let Some(request) = self.realms_create.clone() {
+            // `CreateWorldScreen.openFresh`'s cancel: the screen the reset screen was
+            // opened from (the configuration screen, or the list for a new Realm).
+            // The request, the reset screen's fetches and the temp pack folder
+            // (`removeTempDataPackDir`) wait until Realms actually opens, so a
+            // vetoed transition leaves the Create form intact.
+            let pack_dir = if let Mode::Create { options, .. } = &self.mode {
+                options.pack_dir.clone()
+            } else {
+                None
+            };
+            let screen = crate::realms::Screen::with_saves(Some(self.saves.clone()));
+            self.set_mode_with_pending(
+                Mode::Realms(screen),
+                Some(PendingRealmsCreate::Cancel { request, pack_dir }),
+            );
+            return;
+        }
         // removeTempDataPackDir.
         if let Mode::Create { options, .. } = &self.mode
             && let Some(dir) = &options.pack_dir
         {
             let _ = std::fs::remove_dir_all(dir);
-        }
-        if let Some(request) = self.realms_create.take() {
-            // `CreateWorldScreen.openFresh`'s cancel: the screen the reset screen was
-            // opened from (the configuration screen, or the list for a new Realm).
-            let mut screen = crate::realms::Screen::with_saves(Some(self.saves.clone()));
-            screen.cancel_create_world(request);
-            self.set_mode(Mode::Realms(screen));
-            return;
         }
         if self.create_return_to_main {
             self.set_mode(Mode::Main);
@@ -2557,7 +2653,9 @@ impl Title {
     /// Generate New World tile asked for the screen, its settings go back to that screen
     /// and upload there (`RealmsCreateWorldFlow.createWorld`), no local world made.
     fn create_or_upload(&mut self) -> Action {
-        let Some(request) = self.realms_create.take() else {
+        // Cloned, not taken: the request is consumed only when the Realms
+        // transition is admitted (see `PendingRealmsCreate::Upload`).
+        let Some(request) = self.realms_create.clone() else {
             return self.create_action();
         };
         let Mode::Create {
@@ -2628,9 +2726,13 @@ impl Title {
             data_packs: (options.data_packs.clone(), disabled),
             pack_dir: options.pack_dir.clone(),
         };
-        let mut screen = crate::realms::Screen::with_saves(Some(self.saves.clone()));
-        screen.start_create_world_upload(request, world);
-        self.set_mode(Mode::Realms(screen));
+        let screen = crate::realms::Screen::with_saves(Some(self.saves.clone()));
+        // The upload worker starts only once Realms opens: a vetoed
+        // transition keeps the request and the Create form, with no worker.
+        self.set_mode_with_pending(
+            Mode::Realms(screen),
+            Some(PendingRealmsCreate::Upload { request, world }),
+        );
         Action::None
     }
     /// The folder a new world named `name` gets (`findResultFolder`).
@@ -3219,11 +3321,13 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     crate::realms::Outcome::Copy(text) => Action::CopyText(text),
                     crate::realms::Outcome::CreateWorld(request) => {
                         // `RealmsCreateWorldFlow.createWorld`: Create New World's settings
-                        // upload into the Realm's slot instead of a local world.
-                        self.realms_create = Some(request);
-                        self.create_return_to_main = false;
-                        self.create_recreated = false;
-                        self.set_mode(self.new_world());
+                        // upload into the Realm's slot instead of a local world. The
+                        // request is installed only once Create opens, so a vetoed
+                        // transition cannot retarget a later local creation.
+                        self.set_mode_with_pending(
+                            self.new_world(),
+                            Some(PendingRealmsCreate::Install(request)),
+                        );
                         Action::None
                     }
                     crate::realms::Outcome::None => Action::None,
