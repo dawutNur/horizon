@@ -145,6 +145,7 @@
   "horizon.studio.record.error": "Studio recording error: %s",
   "horizon.studio.record.status.active": "Studio recording active — %s s, %s packets, %s KB (%s)",
   "horizon.studio.record.status.inactive": "Studio recording inactive",
+  "horizon.lan.join_at": "Players on this Wi-Fi or hotspot join at %s",
   "horizon.studio.replay.usage": "Usage: /studio replay <open PATH|pause|resume|speed MULTIPLIER|seek MS|status|close>",
   "horizon.studio.replay.open.usage": "Usage: /studio replay open <PATH>",
   "horizon.studio.replay.opened": "Studio replay opened: %s (%s s, %s packets)",

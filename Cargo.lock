@@ -2353,6 +2353,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "horizon-game",
+ "jni 0.21.1",
  "log",
  "winit",
 ]
@@ -2627,6 +2628,7 @@ dependencies = [
  "horizon-theme",
  "horizon-threads",
  "horizon-world",
+ "if-addrs",
  "log",
  "miniz_oxide 0.8.9",
  "mio",

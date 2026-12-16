@@ -16,6 +16,10 @@ horizon-game-discovery = { path = "../horizon-game-discovery" }
 path = "../horizon-client/src/client_lib.rs"
 
 [dependencies]
+# LAN announcements on every local network (a phone's hotspot as well as its Wi-Fi): the
+# interfaces and their broadcast addresses, and the multicast interface of each send.
+if-addrs = "0.15"
+socket2 = "0.5"
 horizon-guest-stack = { path = "../horizon-guest-stack" }
 horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
 horizon-engine-slots = { path = "../horizon-engine-slots" }

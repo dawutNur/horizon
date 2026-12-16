@@ -1903,6 +1903,13 @@ impl Game<'_> {
                     (false, _) => Text::translate("menu.multiplayerOptions.publish.stopped", &[]),
                 };
                 self.send_publish_message(message);
+                if let Some(hint) = self
+                    .lan_port()
+                    .filter(|_| w.lan)
+                    .and_then(super::lan::publish_message::join_hint)
+                {
+                    self.send_publish_message(hint);
+                }
             }
             return;
         }

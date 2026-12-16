@@ -1497,6 +1497,9 @@ impl Game<'_> {
             return Err("no world of this game to open".into());
         };
         self.system_message(publish_message::lan_started(i32::from(port)));
+        if let Some(hint) = publish_message::join_hint(port) {
+            self.system_message(hint);
+        }
         Ok(())
     }
     pub(super) fn start_lan_hub(

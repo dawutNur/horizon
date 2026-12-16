@@ -7,6 +7,8 @@
 //! renderer lets go of its surface on winit's `suspended` and makes a new one on `resumed`.
 #![cfg(target_os = "android")]
 
+mod multicast;
+
 use std::path::{Path, PathBuf};
 use winit::platform::android::activity::AndroidApp;
 
@@ -27,6 +29,7 @@ fn android_main(app: AndroidApp) {
     if let Some(dir) = game_folder(&app) {
         prepare_folders(&dir);
     }
+    multicast::hold_multicast_lock(app.vm_as_ptr(), app.activity_as_ptr());
     horizon_game::set_android_app(app);
     horizon_game::run_main(|| {
         std::hint::black_box(&GAME_IDENTITY);

@@ -19,6 +19,8 @@ horizon-game = { path = "../horizon-game" }
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 log = "0.4"
 android_logger = { version = "0.15", default-features = false }
+# WifiManager.MulticastLock, so Wi-Fi delivers LAN game announcements (src/multicast.rs).
+jni = "0.21"
 
 [lints]
 workspace = true
