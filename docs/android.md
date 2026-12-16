@@ -35,8 +35,9 @@ is signed with the debug key unless `HORIZON_ANDROID_KEYSTORE`, `HORIZON_ANDROID
 ## Playing
 
 The game folder is `Android/data/dev.horizon.game/files/` (reachable over USB). Saves, `options.txt`, packs, logs and
-crash reports go there. The game needs prepared 26.3 resources, as on desktop; without them it shows the missing
-resources screen. `adb logcat -s Horizon` shows the game's log.
+crash reports go there. The game needs prepared 26.3 resources: copy a `horizon-resources-*.zip` bundle
+([mobile-resources.md](mobile-resources.md)) into that folder and the game imports it at its next start; without
+resources it shows the missing resources screen. `adb logcat -s Horizon` shows the game's log.
 
 ## Known gaps
 
