@@ -15,6 +15,18 @@ fn write_vocab_output(
     write_if_changed(out_dir.join(name), code).map_err(|e| e.to_string())
 }
 
+/// Register one generated-wire source with Cargo, unless it is a directory
+/// or a Markdown file. A directory entry fingerprints its whole tree
+/// recursively, subsuming the per-file lists `track_inner` already emits
+/// (the `.md` skip included); the one discovery directory generation needs,
+/// the wire trait roles, is registered there instead, and the codec scan
+/// reports its `.rs` files individually. No generation reads Markdown.
+fn track_wire_source(path: &Path) {
+    if !path.is_dir() && path.extension().is_none_or(|ext| ext != "md") {
+        crate::rerun_if_changed(&path.display());
+    }
+}
+
 /// Preserve output timestamps when generation produces identical bytes.
 pub fn write_if_changed(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     let path = path.as_ref();
@@ -149,15 +161,7 @@ fn generate_output(
                 .map_err(|e| e.to_string())?;
             }
             for path in &generated_wire.sources {
-                // Directory entries stay: they are the discovery watches for
-                // files added after the per-file walk in `track` — the
-                // trait-roles directory (`trait_roles::declared`) and the
-                // codec scan roots (`wire::codecs`, which reads every `.rs`
-                // file under them, declared or not). Markdown files are
-                // still skipped individually; no generation reads them.
-                if path.extension().is_none_or(|ext| ext != "md") {
-                    crate::rerun_if_changed(&path.display());
-                }
+                track_wire_source(path);
             }
             let outputs = vec![
                 (host::AREAS_OUTPUT, generated.areas),
@@ -242,6 +246,116 @@ mod generated_visibility_tests {
             );
         }
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod track_tests {
+    use super::*;
+
+    #[test]
+    fn wire_sources_skip_directories_and_markdown() {
+        let root =
+            std::env::temp_dir().join(format!("fnr-wire-source-track-{}", std::process::id()));
+        let nested = root.join("traits");
+        fs::create_dir_all(&nested).unwrap();
+        let markdown = nested.join("README.md");
+        let role = nested.join("NewTrait.import");
+        let source = nested.join("codec.rs");
+        for path in [&markdown, &role, &source] {
+            fs::write(path, "").unwrap();
+        }
+        crate::CAPTURED_RERUNS.set(Some(Vec::new()));
+        for path in [&nested, &markdown, &role, &source] {
+            track_wire_source(path);
+        }
+        let captured = crate::CAPTURED_RERUNS.take().unwrap();
+        let watched: Vec<String> = captured.iter().map(|path| path.replace('\\', "/")).collect();
+        assert!(watched.iter().any(|path| path.ends_with("codec.rs")), "{watched:?}");
+        assert!(watched.iter().any(|path| path.ends_with("NewTrait.import")), "{watched:?}");
+        assert!(!watched.iter().any(|path| path.ends_with("README.md")), "{watched:?}");
+        assert!(!watched.iter().any(|path| path.ends_with("/traits")), "{watched:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The per-target lists `generate_output` registers before generating:
+    /// Api/Vocab watch the trait roles (files and the discovery directory)
+    /// and Vocab alone the parts template, while no list watches a `src`
+    /// tree root or a Markdown file.
+    #[test]
+    #[ignore = "daily"]
+    fn per_target_track_lists_watch_roles_and_template_without_docs_or_tree_roots() {
+        let lists = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+                let mut lists = Vec::new();
+                for (all_game, wire_roles, parts_template) in
+                    [(true, false, false), (false, true, false), (false, true, true)]
+                {
+                    crate::CAPTURED_RERUNS.set(Some(Vec::new()));
+                    let result = track_inner(&root, all_game, wire_roles, parts_template);
+                    let captured = crate::CAPTURED_RERUNS.take().unwrap();
+                    result.unwrap();
+                    lists.push(
+                        captured
+                            .into_iter()
+                            .map(|path| path.replace('\\', "/"))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                lists
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (client, api, vocab) = (&lists[0], &lists[1], &lists[2]);
+        let has = |list: &[String], suffix: &str| list.iter().any(|path| path.ends_with(suffix));
+        for list in [client, api, vocab] {
+            assert!(
+                !list.iter().any(|path| path.ends_with(".md")),
+                "a Markdown file is watched: {list:?}"
+            );
+            assert!(
+                !has(list, "/crates/horizon-mod-vocab/src"),
+                "the vocabulary tree root is watched: {list:?}"
+            );
+            assert!(
+                !has(list, "/crates/horizon-mod-api/src"),
+                "the mod-api tree root is watched: {list:?}"
+            );
+        }
+        for list in [api, vocab] {
+            assert!(
+                has(list, "/crates/horizon-mod-vocab/src/wire/traits"),
+                "the trait-roles discovery directory is not watched: {list:?}"
+            );
+            for extension in [".import", ".export"] {
+                assert!(
+                    list.iter()
+                        .any(|path| path.contains("wire/traits/") && path.ends_with(extension)),
+                    "a {extension} trait role is not watched: {list:?}"
+                );
+            }
+        }
+        assert!(
+            !client.iter().any(|path| path.contains("wire/traits")),
+            "the client watches the wire trait roles: {client:?}"
+        );
+        assert!(
+            has(vocab, "/crates/horizon-mod-vocab/src/parts/unions.rs.in"),
+            "Vocab does not watch the parts template: {vocab:?}"
+        );
+        for list in [client, api] {
+            assert!(
+                !has(list, "/crates/horizon-mod-vocab/src/parts/unions.rs.in"),
+                "an unowned parts template is watched: {list:?}"
+            );
+        }
+        assert!(
+            has(client, "/crates/horizon-client/src/game"),
+            "the client does not watch the game tree: {client:?}"
+        );
     }
 }
 
@@ -360,7 +474,9 @@ fn track_inner(
     // the directory itself would rerun generation for any file there, docs
     // included, because Cargo fingerprints directories recursively. A new
     // module arrives with an edit to a tracked parent file, and the scanned
-    // subdirectories watched below still watch their own listings.
+    // subdirectories watched below still watch their own listings. The
+    // trait-roles directory is the exception: a new role file arrives with
+    // no parent edit, so its listing is watched below.
     fn vocabulary(root: &Path, wire_roles: bool, parts_template: bool) -> Result<(), String> {
         fn walk(directory: &Path, wire_roles: bool) -> Result<(), String> {
             for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
@@ -376,6 +492,17 @@ fn track_inner(
             Ok(())
         }
         walk(&root.join("crates/horizon-mod-vocab/src"), wire_roles)?;
+        if wire_roles {
+            // The discovery watch for new trait role files, which arrive
+            // with no edit to a tracked parent file. The directory holds
+            // only role files — its README lives beside it as
+            // `wire/traits.md` — so the recursive fingerprint subsumes no
+            // input generation does not read.
+            let traits = root.join("crates/horizon-mod-vocab/src/wire/traits");
+            if traits.is_dir() {
+                crate::rerun_if_changed(&traits.display());
+            }
+        }
         if parts_template {
             crate::rerun_if_changed(
                 &root
