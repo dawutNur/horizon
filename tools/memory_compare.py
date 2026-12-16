@@ -8,8 +8,9 @@ copied back after a box death can be re-compared without touching a box.
     python3 tools/memory_compare.py ~/work/memory-swarm/palette1/results
     python3 tools/memory_compare.py --callgrind-only ~/work/memory-swarm/palette-cg/results
 
-Exit codes: 0 = compared (win or no-signal), 2 = hash mismatch or a
-failed bench run. With --require-win, no-signal also exits 2.
+Exit codes: 0 = compared (win or no-signal), 2 = hash mismatch, a
+failed bench run, or (--callgrind-only) a missing Ir total on either
+side. With --require-win, no-signal also exits 2.
 The evidence bar (docs/memory-benchmark.md): a win needs every adjacent
 interleaved pair to agree, >= 4 pairs, and a matching hash printed by
 every run; anything less is no-signal (exit 2 with --require-win).

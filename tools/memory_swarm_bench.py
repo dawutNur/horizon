@@ -70,7 +70,8 @@ def run(cmd, *, timeout=TEXT_TIMEOUT, check=True, capture=True, stdin=None):
 # ---------------------------------------------------------------- compare
 
 def parse_stdout(text):
-    """Metrics from bench stdout: whole JSON, JSON lines, or key=value floats."""
+    """Metrics from bench stdout: whole JSON, JSON lines (a `BENCH {...}`
+    prefix is allowed), or key=value floats."""
     rows = []
     stripped = text.strip()
     if not stripped:
@@ -82,11 +83,15 @@ def parse_stdout(text):
         pass
     for line in stripped.splitlines():
         line = line.strip()
-        if line.startswith("{"):
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+        # Bench binaries print `BENCH {...}` lines (chunkgen_bench,
+        # gen_light_bench, ...); the JSON object follows the prefix word.
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            rows.append(json.loads(line[start:]))
+        except json.JSONDecodeError:
+            continue
     if rows:
         return rows
     kv = {}
@@ -328,7 +333,12 @@ def compare_callgrind(results: Path):
         d = (vals["branch"] - vals["base"]) / vals["base"] * 100
         print(f"Ir delta: {d:+.2f}% (single run per side; Ir is deterministic, "
               "re-run to confirm before claiming a win)")
-    return 0
+        return 0
+    # Missing Ir on either side is no comparison, not a success: callers
+    # (memory_compare --callgrind-only) must not read exit 0 as evidence.
+    print("callgrind Ir missing on one or both sides; no instruction-count "
+          "comparison possible", file=sys.stderr)
+    return 2
 
 
 # ------------------------------------------------------------------ remote
@@ -595,8 +605,23 @@ def main():
         # Never stop a box whose detached run is still going: that would
         # kill the remaining pairs and compare only a prefix. Wait for a
         # terminal marker instead (or leave the box running, exit 3).
-        done = box_ssh(box_id, f"test -f '{remote_dir}/DONE'").returncode == 0
-        failed = box_ssh(box_id, f"test -f '{remote_dir}/FAILED'").returncode == 0
+        # `test -f` exits 0/1; anything else (ssh exits 255 when it cannot
+        # connect) means the box itself is unreachable -- e.g. its session
+        # was reclaimed -- which is not "still running": the run is gone
+        # and must restart. Say so (with ssh's stderr) instead of exit 3.
+        markers = []
+        for marker in ("DONE", "FAILED"):
+            proc = box_ssh(box_id, f"test -f '{remote_dir}/{marker}'")
+            if proc.returncode not in (0, 1):
+                detail = (proc.stderr or proc.stdout or "").strip()[-500:]
+                print(f"cannot check remote run at {remote_dir} on box "
+                      f"{box_id}: ssh failed ({proc.returncode})"
+                      f"{': ' + detail if detail else ''}. The box may have "
+                      "been reclaimed; restart the run instead of resuming "
+                      "it.", file=sys.stderr)
+                return 2
+            markers.append(proc.returncode == 0)
+        done, failed = markers
         if not done and not failed:
             print(f"remote run at {remote_dir} has not finished (no DONE/FAILED "
                   f"marker); box {box_id} left running untouched. Re-run "
