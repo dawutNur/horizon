@@ -2052,26 +2052,34 @@ impl Game<'_> {
             }
         }
         // A pearl's move this tick, from where it started it.
-        let pearls: Vec<(u32, Option<Who>, Option<u32>, Vec3, Vec3, f32)> = self
+        let pearls: Vec<(u32, Option<Who>, Option<u32>, Vec3, Vec3, f32, f32)> = self
             .creatures
             .projectiles
             .iter()
             .filter(|p| ticks(p.position) && matches!(p.kind, ProjectileKind::EnderPearl))
             .map(|p| {
-                let size = p.kind.size() as f32;
-                (p.id, p.owner, p.guest, p.previous, p.position, size)
+                let [width, height, _] = p.dims();
+                (
+                    p.id,
+                    p.owner,
+                    p.guest,
+                    p.previous,
+                    p.position,
+                    width,
+                    height,
+                )
             })
             .collect();
         // Resolve every pearl's gateway before any owner trigger runs, as
         // before the palette gate: a trigger can place blocks (an advancement
         // reward function), and a later pearl must not resolve against them.
         let mut resolved = Vec::with_capacity(pearls.len());
-        for (id, owner, guest, from, to, size) in pearls {
-            if !self.gateway_may_hold(from, to, size, size) {
+        for (id, owner, guest, from, to, width, height) in pearls {
+            if !self.gateway_may_hold(from, to, width, height) {
                 continue;
             }
             if let Some(pos) =
-                horizon_client::end_gateway::swept_gateway(from, to, size, size, |b| {
+                horizon_client::end_gateway::swept_gateway(from, to, width, height, |b| {
                     is_gateway(self, b)
                 })
             {
