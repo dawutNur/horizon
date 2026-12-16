@@ -2506,6 +2506,7 @@ dependencies = [
  "horizon-optifine",
  "horizon-perf",
  "horizon-perf-format",
+ "horizon-prepare",
  "horizon-protocol",
  "horizon-server-files",
  "horizon-shader-api",
