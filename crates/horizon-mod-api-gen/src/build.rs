@@ -271,10 +271,22 @@ mod track_tests {
         }
         let captured = crate::CAPTURED_RERUNS.take().unwrap();
         let watched: Vec<String> = captured.iter().map(|path| path.replace('\\', "/")).collect();
-        assert!(watched.iter().any(|path| path.ends_with("codec.rs")), "{watched:?}");
-        assert!(watched.iter().any(|path| path.ends_with("NewTrait.import")), "{watched:?}");
-        assert!(!watched.iter().any(|path| path.ends_with("README.md")), "{watched:?}");
-        assert!(!watched.iter().any(|path| path.ends_with("/traits")), "{watched:?}");
+        assert!(
+            watched.iter().any(|path| path.ends_with("codec.rs")),
+            "{watched:?}"
+        );
+        assert!(
+            watched.iter().any(|path| path.ends_with("NewTrait.import")),
+            "{watched:?}"
+        );
+        assert!(
+            !watched.iter().any(|path| path.ends_with("README.md")),
+            "{watched:?}"
+        );
+        assert!(
+            !watched.iter().any(|path| path.ends_with("/traits")),
+            "{watched:?}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -290,9 +302,11 @@ mod track_tests {
             .spawn(|| {
                 let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
                 let mut lists = Vec::new();
-                for (all_game, wire_roles, parts_template) in
-                    [(true, false, false), (false, true, false), (false, true, true)]
-                {
+                for (all_game, wire_roles, parts_template) in [
+                    (true, false, false),
+                    (false, true, false),
+                    (false, true, true),
+                ] {
                     crate::CAPTURED_RERUNS.set(Some(Vec::new()));
                     let result = track_inner(&root, all_game, wire_roles, parts_template);
                     let captured = crate::CAPTURED_RERUNS.take().unwrap();
