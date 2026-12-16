@@ -447,7 +447,8 @@ jobs:
     needs: verify-scope
     if: needs.verify-scope.outputs.rust != 'false'
     runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || (github.repository == 'horizon-rust/horizon' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-latest') }}
-    timeout-minutes: 45
+    # GitHub's 4-core runners (a fork) build the workspace cold: slower than our runners' warm build folder.
+    timeout-minutes: ${{ github.repository == 'horizon-rust/horizon' && 45 || 150 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

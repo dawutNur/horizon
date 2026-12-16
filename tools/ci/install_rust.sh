@@ -13,11 +13,17 @@
 # as the runner's user it could only signal sudo, and a root descendant could outlive it holding the dpkg lock.
 # Dpkg::Use-Pty=false: with a pty apt starts dpkg in a session of its own, outside the group timeout signals.
 set -euo pipefail
-# GitHub's own Linux runners (a fork's CI, which has no Blacksmith account) start with ~14 GB free, too little for a
-# workspace build: drop the preinstalled SDKs no part uses, in the background beside apt and rustup.
+# GitHub's own Linux runners (a fork's CI, which has no Blacksmith account) have 4 cores, 16 GB and ~14 GB of free disk,
+# too little for a cold workspace build with full debug info: drop the preinstalled SDKs no part uses (beside apt and
+# rustup, waited for below), and build without debug info or incremental state, which halves the build folder.
+cleanup=
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(uname -s)" = Linux ]; then
   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift \
     /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
+  cleanup=$!
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    printf '%s\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+  fi
 fi
 apt=
 log=
@@ -46,3 +52,4 @@ fi
 rustup toolchain install stable --profile minimal --component rustfmt --component clippy
 trap - EXIT
 finish_apt
+if [ -n "$cleanup" ]; then wait "$cleanup" || true; fi
