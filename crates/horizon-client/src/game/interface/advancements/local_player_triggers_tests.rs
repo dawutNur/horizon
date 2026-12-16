@@ -223,6 +223,88 @@ fn integrated_owner_death_by_a_zombie_grants() {
     });
 }
 
+/// The integrated owner holding a totem through a lethal zombie blow: the
+/// totem saves it at turn-leave (`apply_totem` after the turn's
+/// `record_combat`), so the blow never kills it and
+/// `entity_killed_player` does not grant.
+#[test]
+#[ignore = "daily"]
+fn integrated_owner_totem_save_does_not_grant_killed_player() {
+    with_guests(|game| {
+        game.adv.tree = tree(
+            "owner-totem-save-data",
+            &[(
+                "killed",
+                r#"{"criteria":{"c":{"trigger":"minecraft:entity_killed_player"}}}"#,
+            )],
+        );
+        game.lan.as_mut().unwrap().set_owner_for_test(12);
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update_all(|guest| guest.advancements_loaded = true);
+        // The owner's client has loaded the world, as a joined player's has
+        // (`client_loaded` gates its hurt), with an expired load timeout.
+        game.lan.as_mut().unwrap().hub.update_guest(12, |guest| {
+            guest.loaded = true;
+            guest.load_timeout = 0;
+        }).unwrap();
+        game.as_guest(12, |game| {
+            game.offhand = Some(horizon_client::items::ItemStack::new(
+                "minecraft:totem_of_undying",
+                1,
+            ));
+        })
+        .unwrap();
+        let zombie_type = game
+            .res
+            .mob_types()
+            .get("minecraft:zombie")
+            .unwrap()
+            .clone();
+        let mut zombie = Mob::new(90, zombie_type, Vec3::new(5.5, 64.0, 5.0), 0.0);
+        zombie.health = 20.0;
+        game.mobs.push(zombie);
+        game.as_guest(12, |g| {
+            assert!(
+                g.hurt_player_from(
+                    100.0,
+                    Some([5.5, 64.0, 5.0]),
+                    "minecraft:mob_attack",
+                    Some(Some(90)),
+                    false
+                ),
+                "the zombie's blow lands"
+            );
+        })
+        .unwrap();
+        assert!(
+            game.lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(12)
+                .unwrap()
+                .offhand
+                .is_none(),
+            "the totem fired at the hurt turn's leave and was used up"
+        );
+        // No second blow in the serving tick: the save, not a later hit,
+        // is what the tick after it must judge.
+        game.mobs.clear();
+        game.tick_guests();
+        let owner = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+        assert!(!owner.dead, "the totem saved the integrated owner");
+        assert!(owner.health > 0.0, "the totem restored the owner's health");
+        assert!(
+            !guest_has(game, 12, "testmod:killed", "c"),
+            "a totem save is not a death: entity_killed_player does not grant"
+        );
+    });
+}
+
 /// A LAN guest entering a block still grants through the guest drain, once:
 /// a second tick inside the same bush does not grant it again (the
 /// criterion is already held).

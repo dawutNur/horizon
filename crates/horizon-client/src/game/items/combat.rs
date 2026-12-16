@@ -753,7 +753,11 @@ impl Game<'_> {
         let Some(player) = self.player.as_ref() else {
             return;
         };
-        if !player.health.dead_or_dying() {
+        // A totem that fired on the lethal blow leaves health ≤ 0 with
+        // `totem_used` set until `apply_totem` restores it at turn-leave,
+        // after this drain: that save is no death, so nothing fires (as
+        // `guest_die` only ever saw the restored health).
+        if !player.health.dead_or_dying() || player.health.totem_used {
             self.combat.killed_player_fired = false;
             return;
         }
