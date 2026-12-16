@@ -1,6 +1,7 @@
 //! winit's `ApplicationHandler` for the game window: window and device events, shutting down,
 //! and the idle step (`about_to_wait`).
 use super::*;
+use winit::event::TouchPhase;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClientQuit {
@@ -127,6 +128,7 @@ fn is_input(event: &WindowEvent) -> bool {
             | WindowEvent::MouseWheel { .. }
             | WindowEvent::CursorMoved { .. }
             | WindowEvent::Ime(_)
+            | WindowEvent::Touch(_)
     )
 }
 
@@ -134,6 +136,9 @@ fn input_release(event: &WindowEvent) -> bool {
     match event {
         WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Released,
         WindowEvent::MouseInput { state, .. } => *state == ElementState::Released,
+        WindowEvent::Touch(touch) => {
+            matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+        }
         _ => false,
     }
 }
@@ -203,6 +208,7 @@ fn at_unclaimed(
             state: ElementState::Pressed,
             ..
         } => Unclaimed::Claims,
+        WindowEvent::Touch(touch) if touch.phase == TouchPhase::Started => Unclaimed::Claims,
         WindowEvent::CursorMoved { .. } => Unclaimed::Passes,
         WindowEvent::Focused(_) => Unclaimed::Dropped,
         _ if is_input(event) => Unclaimed::Dropped,
@@ -262,6 +268,7 @@ impl Game<'_> {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::Ime(_)
+                | WindowEvent::Touch(_)
         );
         self.with_user_input(input, |game| {
             game.handle_window_event_as(event_loop, id, event, origin);
@@ -332,6 +339,12 @@ impl Game<'_> {
             self.trace_window_event(origin, &event);
         }
         if self.loading_overlay_preview_takes(&event) {
+            return;
+        }
+        // A finger works the on-screen controls in play, or the pointer over a screen. Locked
+        // out, only its lift gets here, so nothing stays held.
+        if let WindowEvent::Touch(touch) = event {
+            self.touch_input(event_loop, id, touch);
             return;
         }
         if let WindowEvent::KeyboardInput { event, .. } = &event
@@ -785,7 +798,7 @@ mod tests {
     use input_trace::InputOrigin;
     use std::cell::Cell;
     use winit::dpi::{PhysicalPosition, PhysicalSize};
-    use winit::event::{Ime, Modifiers, TouchPhase};
+    use winit::event::{Ime, Modifiers};
     use winit::keyboard::ModifiersState;
 
     #[derive(Default)]

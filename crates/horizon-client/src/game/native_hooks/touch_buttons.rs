@@ -48,9 +48,8 @@ impl Game<'_> {
     fn resolve_touch_key(&self, owner: &str, id: &str) -> Option<String> {
         self.mod_key(owner, id).map(|(key, _)| key)
     }
-    /// The touch layout as part 11a (game wiring of the touch stack) will feed
-    /// it to `TouchControls`, instead of the player's raw saved layout.
-    #[allow(dead_code)] // Part 11a is the consumer; nothing calls this yet.
+    /// The touch layout as the game feeds it to `TouchControls` (`pad::touch`),
+    /// instead of the player's raw saved layout.
     pub(in crate::game) fn merged_touch_settings(&self) -> TouchSettings {
         merge_touch_settings(
             &self.touch_settings,
@@ -177,9 +176,8 @@ fn merged_touch_buttons<'a>(
 /// list (player buttons first, then mod buttons), excluding mod buttons with
 /// no key: they read back as not visible, and would draw as dead squares.
 /// Recomputed on every call, so rebinds and newly registered buttons are
-/// picked up. Part 11a refreshes the `TouchControls` it feeds from this
-/// after mod registration settles, on `set_keybind`, and on splitscreen
-/// profile entry; the read re-merges every time, so it needs none of them.
+/// picked up. `pad::touch` feeds `TouchControls` from this when the first
+/// finger lands and each time play resumes from a screen.
 fn merge_touch_settings(
     owned: &TouchSettings,
     specs: &[(&str, TouchButtonSpec)],

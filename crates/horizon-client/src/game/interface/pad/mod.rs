@@ -67,6 +67,8 @@ pub(super) struct Pads {
     /// The real controllers and the DualSense's output.
     #[cfg(feature = "controllers")]
     devices: hardware::Devices,
+    /// The on-screen touch controls, once a finger touches the window.
+    pub(in crate::game) touch: touch::Touch,
     /// The virtual pad of `horizon-ctl pad`.
     injected: PadState,
     /// The virtual pad was in use at the last poll.
@@ -179,6 +181,9 @@ mod parity_tests;
 mod radial_play;
 #[cfg(test)]
 mod source_tests;
+mod touch;
+#[cfg(test)]
+mod touch_tests;
 pub(super) use hardware::{PadId, PadRouter};
 
 /// How many of the radial menu's last actions `pad status` lists.
@@ -520,11 +525,15 @@ impl Game<'_> {
         }
         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
+        // The on-screen touch controls play as one more pad.
+        let touch = self.touch_poll();
         let mut state = hardware.merge(&self.pad.injected);
-        // Left-handed: everything downstream (moving, looking, menus) reads the swapped sticks.
+        // Left-handed: everything downstream (moving, looking, menus) reads the controller's
+        // sticks swapped. The touch sticks keep their own places on screen.
         if self.settings.controller.swap_sticks {
             std::mem::swap(&mut state.left, &mut state.right);
         }
+        let mut state = state.merge(&touch);
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
