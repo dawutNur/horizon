@@ -498,7 +498,6 @@ pub struct Tag {
     /// the publisher names it (serialized as `"minecraft"` on `dl.playhorizon.dev/dist/releases.json`,
     /// also accepting `"minecraft_version"`): the launcher's Versions page groups builds by it
     /// (#23669). None for other tags and in lists published before it.
-    #[serde(default, alias = "minecraft_version")]
     pub minecraft: Option<String>,
 }
 
@@ -613,6 +612,8 @@ impl<'de> Deserialize<'de> for Tag {
             title: String,
             sums: String,
             files: Reserved<File, 16>,
+            #[serde(default, alias = "minecraft_version")]
+            minecraft: Option<String>,
         }
         let repr = Tag::deserialize(deserializer)?;
         Ok(Self {
@@ -620,6 +621,7 @@ impl<'de> Deserialize<'de> for Tag {
             title: repr.title,
             sums: repr.sums,
             files: repr.files.0,
+            minecraft: repr.minecraft,
         })
     }
 }
