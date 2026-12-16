@@ -626,10 +626,10 @@ pub fn current() -> Language {
     Language::ALL[CURRENT.load(Ordering::Relaxed) as usize % Language::ALL.len()]
 }
 
-/// FxHash (the rustc hash): rotate, xor, multiply. The parse map is only
-/// ever looked up by key (packed rows are sorted before use), and keys here
-/// are the launcher's own strings, so a fast non-cryptographic hash is safe
-/// and much cheaper per insert than SipHash.
+/// FxHash (the rustc hash): rotate, xor, multiply. The tables are only ever
+/// looked up by key, never iterated in an observable order, and keys here are
+/// the launcher's own strings, so a fast non-cryptographic hash is safe and
+/// much cheaper per insert and lookup than SipHash.
 #[derive(Default)]
 struct FxHasher(u64);
 
