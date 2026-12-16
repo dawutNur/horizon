@@ -7874,10 +7874,7 @@ mod walk_target_ceiling_tests {
                 // higher there than at level 0: the ceiling is that true
                 // maximum (-0.49999988), not `0.5 - ambient` (-0.49999994),
                 // which `pick_best` would wrongly treat as unreachable.
-                assert_eq!(
-                    ceiling("minecraft:zombie", 0.99999994),
-                    Some(-0.49999988)
-                );
+                assert_eq!(ceiling("minecraft:zombie", 0.99999994), Some(-0.49999988));
             },
         );
         assert!(ran, "vanilla data is missing");
