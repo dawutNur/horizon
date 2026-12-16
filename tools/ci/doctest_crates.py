@@ -82,8 +82,8 @@ def crates_with_doctests(metadata):
 
 
 def load_metadata(manifest_path=None):
-    """Run `cargo metadata --format-version 1` and return the parsed document."""
-    command = ["cargo", "metadata", "--format-version", "1"]
+    """Run `cargo metadata --no-deps --format-version 1` and return the parsed document."""
+    command = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
     if manifest_path:
         command += ["--manifest-path", str(manifest_path)]
     try:

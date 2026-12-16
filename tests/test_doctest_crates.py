@@ -94,6 +94,8 @@ class LoadMetadataTests(unittest.TestCase):
             f"#!{sys.executable}\n"
             "import json, sys\n"
             "args = sys.argv[1:]\n"
+            "if '--no-deps' not in args:\n"
+            "    sys.stderr.write('missing --no-deps\\n'); sys.exit(101)\n"
             "path = args[args.index('--manifest-path') + 1] if '--manifest-path' in args else ''\n"
             "if 'bad' in path:\n"
             "    sys.stderr.write('no manifest\\n'); sys.exit(101)\n"
@@ -103,6 +105,7 @@ class LoadMetadataTests(unittest.TestCase):
         )
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
 
+    @unittest.skipUnless(os.name == "posix", "the fake cargo is a shebang script Windows cannot exec")
     def test_loads_distinct_metadata_per_manifest_path(self):
         doc_a = {"packages": [], "workspace_members": [], "marker": "a"}
         doc_b = {"packages": [], "workspace_members": [], "marker": "b"}
@@ -114,6 +117,7 @@ class LoadMetadataTests(unittest.TestCase):
                 self.assertEqual(doctest_crates.load_metadata("b/Cargo.toml"), doc_b)
                 self.assertEqual(doctest_crates.load_metadata(), doc_a)
 
+    @unittest.skipUnless(os.name == "posix", "the fake cargo is a shebang script Windows cannot exec")
     def test_cargo_failures_become_metadata_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.fake_cargo_dir(tmp, {}, {"packages": [], "workspace_members": []})
