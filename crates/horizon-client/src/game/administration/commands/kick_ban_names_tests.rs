@@ -179,6 +179,7 @@ fn a_command_block_and_minecart_ban_in_their_own_names() {
         level: None,
         block,
         cart,
+        block_name: None,
     };
     // The block: unnamed, its name is "@".
     game.world.block_entities.insert(
@@ -268,6 +269,7 @@ fn a_command_block_ban_keeps_its_name_after_execute_in() {
         level: Some(crate::game::Dim::Nether),
         block: Some((0, 100, 0)),
         cart: None,
+        block_name: None,
     });
     assert_eq!(run_dedicated(&mut game, "ban @a[name=Guest]").unwrap(), 1);
     let ban = game
@@ -286,5 +288,71 @@ fn a_command_block_ban_keeps_its_name_after_execute_in() {
     );
     game.command_source = None;
     game.enter_command_level(back);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A command block's source carries the name it was created with
+/// (`BaseCommandBlock`'s constant names provider), so a function that
+/// destroys the issuing block before banning still records that name,
+/// not the "Server" fallback a live lookup at ban time would give.
+#[test]
+#[ignore = "daily"]
+fn a_command_block_ban_keeps_the_name_it_was_created_with() {
+    use horizon_core::nbt::Tag;
+    let mut resources = None;
+    let mut game = host_game(&mut resources);
+    let dir = scratch("ban-source-names-captured");
+    game.server_lists = Some(lists(&dir));
+    let guest = NameAndId {
+        id: 1,
+        name: "Guest".into(),
+    };
+    let dim = game.dim;
+    game.world.block_entities.insert(
+        (0, 100, 0),
+        horizon_client::containers::BlockEntity::CommandBlock(Box::new(
+            horizon_client::command_block::CommandBlock {
+                custom_name: Some(Tag::String("AdminBlock".into())),
+                ..Default::default()
+            },
+        )),
+    );
+    let block_name = crate::game::commands::execute::capture_block_name(
+        horizon_client::text::Text::literal("AdminBlock"),
+    );
+    // The issuing block is gone by the time the ban runs (a function's
+    // first line destroyed it): a live lookup finds nothing there.
+    game.world.block_entities.remove(&(0, 100, 0));
+    game.command_source = Some(crate::game::commands::execute::Source {
+        entity: None,
+        pos: [0.5, 100.5, 0.5],
+        rot: [0.0, 0.0],
+        eyes: false,
+        silent: false,
+        store: None,
+        dimension: dim,
+        origin_dimension: dim,
+        origin_player: false,
+        level: None,
+        block: Some((0, 100, 0)),
+        cart: None,
+        block_name: Some(block_name),
+    });
+    assert_eq!(run_dedicated(&mut game, "ban @a[name=Guest]").unwrap(), 1);
+    let ban = game
+        .server_lists
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .bans
+        .get(&guest)
+        .cloned()
+        .expect("the guest is banned");
+    assert_eq!(
+        ban.source, "AdminBlock",
+        "the captured name, not the server fallback"
+    );
+    game.command_source = None;
     std::fs::remove_dir_all(&dir).ok();
 }

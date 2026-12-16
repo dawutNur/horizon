@@ -97,8 +97,12 @@ impl Game<'_> {
         Text::literal(if self.rcon_source { "Rcon" } else { "Server" })
     }
 
-    /// The `source` command block's own name (`BaseCommandBlock.getName`),
-    /// looked up in the level the block issued the command from
+    /// The `source` command block's own name (`BaseCommandBlock.getName`):
+    /// the name captured when its source was created, so a command that
+    /// destroys or renames the block before acting (a function whose first
+    /// line is `setblock ~ ~ ~ minecraft:air` at its own position) still
+    /// names the issuer. A source built without a capture falls back to a
+    /// lookup in the level the block issued the command from
     /// (`origin_dimension`): `execute in` puts another level in place
     /// (`with_source`) while keeping the block and its origin, so the block
     /// at those coordinates in the level now in place is not the issuer.
@@ -106,6 +110,9 @@ impl Game<'_> {
         &self,
         source: &super::execute::Source,
     ) -> Option<Text> {
+        if let Some(id) = source.block_name {
+            return super::execute::captured_block_name(id);
+        }
         let pos = source.block?;
         let world = if source.origin_dimension == self.dim {
             Some(&self.world)
