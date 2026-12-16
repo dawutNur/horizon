@@ -1000,12 +1000,12 @@ mod tests {
                 .map(|i| {
                     if i == 19 {
                         if cycle {
-                            r#""s19":"#s0""#.to_owned()
+                            r##""s19":"#s0""##.to_owned()
                         } else {
                             r#""s19":"block/a""#.to_owned()
                         }
                     } else {
-                        format!(r#""s{i}":"#s{}""#, i + 1)
+                        format!(r##""s{i}":"#s{}""##, i + 1)
                     }
                 })
                 .collect();
