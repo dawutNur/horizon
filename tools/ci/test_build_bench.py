@@ -1,11 +1,25 @@
-"""Pure verdict/parse logic for the testbox build-bench helper (no box, no cargo)."""
+"""Pure verdict/parse logic for the testbox build-bench helper (no box, no cargo).
+
+The remote runner is tested by executing RUNNER_SRC in a subprocess against
+a fixture git repo (with faked cargo/valgrind executables) and asserting on
+its records and filesystem effects -- never on source substrings, so a
+reworded message stays green while a syntax/runtime error goes red.
+"""
+import json
+import os
+import shutil
 import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tools.ci import build_bench
 from tools.ci.build_bench import (
     RUNNER_SRC,
+    branch_from_synced_tree,
     build_report,
     cargo_argv,
     download,
@@ -260,39 +274,221 @@ class SetupCommandTest(unittest.TestCase):
         self.assertNotIn("BB_SYNC=$PWD", cmd)
         self.assertLess(cmd.index("BB_SYNC="), cmd.index("cd $HOME"))
 
+    def test_runner_source_compiles(self):
+        # A syntax error in the runner must fail here, not on the box.
+        compile(RUNNER_SRC, "runner.py", "exec")
+
+
+class RunnerBehaviourTest(unittest.TestCase):
+    """Execute RUNNER_SRC (faked cargo/valgrind, fixture repo) and assert
+    on its JSONL records and the trees it leaves behind."""
+
+    @staticmethod
+    def _git(repo, *args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True,
+                       capture_output=True, text=True)
+
+    @classmethod
+    def _commit_all(cls, repo, message):
+        cls._git(repo, "add", "-A")
+        cls._git(repo, "-c", "user.name=Test", "-c",
+                 "user.email=test@example.com", "commit", "-qm", message)
+        return subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"],
+            check=True, capture_output=True, text=True).stdout.strip()
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name)
+        cls.sync = cls.root / "sync"
+        cls.sync.mkdir()
+        (cls.sync / "Cargo.toml").write_text('[package]\nname = "x"\n')
+        (cls.sync / "file.txt").write_text("base\n")
+        cls._git(cls.sync, "init", "-q")
+        cls.base_sha = cls._commit_all(cls.sync, "base")
+        (cls.sync / "file.txt").write_text("branch\n")
+        cls.branch_sha = cls._commit_all(cls.sync, "branch")
+        # Dirty edits the rsynced copies carry into both destinations.
+        (cls.sync / "file.txt").write_text("dirty\n")
+        (cls.sync / "untracked.txt").write_text("untracked\n")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _run_runner(self, name, sync=None, extra_env=None, **cfg_overrides):
+        home = self.root / f"home-{name}"
+        home.mkdir(parents=True)
+        cfg = {
+            "run_id": f"run-{name}", "pairs": 1, "cold": False,
+            "timings": False, "bin": None, "valgrind_small": False,
+            "base_sha": self.base_sha, "branch_sha": self.branch_sha,
+            "overlay_dirty": False, "branch_from_synced": False,
+            "clean_argv": [sys.executable, "-c", "pass"],
+            "cargo_argv": [sys.executable, "-c", "pass"],
+            "valgrind_cargo_argv": [sys.executable, "-c", "pass"],
+        }
+        cfg.update(cfg_overrides)
+        cfg_path = self.root / f"cfg-{name}.json"
+        cfg_path.write_text(json.dumps(cfg))
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env.update(extra_env or {})
+        subprocess.run([sys.executable, "-c", RUNNER_SRC, str(cfg_path),
+                        str(sync or self.sync)],
+                       env=env, check=True, capture_output=True,
+                       text=True, timeout=180)
+        results = home / "bb" / cfg["run_id"] / "results.jsonl"
+        self.assertTrue(results.is_file(), f"runner wrote no records for {name}")
+        return home, parse_jsonl(results.read_text())
+
+    @staticmethod
+    def _errors(records):
+        return [r for r in records if r.get("type") == "error"]
+
+    def _require_runner_disk_headroom(self):
+        # The runner refuses to start with <15GB free (what a real bench
+        # box needs); these fixture executions run on the same filesystem,
+        # so skip where that headroom is absent instead of failing on it.
+        # The sync-dir refusal test needs no headroom: it fires first.
+        if shutil.disk_usage(self.root).free < 15e9:
+            self.skipTest("less than 15GB free; runner would refuse to start")
+
     def test_runner_refuses_unchecked_sync_dir(self):
-        self.assertIn("is not the synced checkout", RUNNER_SRC)
-        self.assertIn("refusing to clone from $HOME", RUNNER_SRC)
-        self.assertIn('error_kind": "runner-error"', RUNNER_SRC)
+        empty = self.root / "not-a-checkout"
+        empty.mkdir()
+        home, records = self._run_runner("refuse", sync=empty)
+        errors = self._errors(records)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].get("error_kind"), "runner-error")
+        self.assertFalse((home / "wt-base").exists())
+        self.assertFalse((home / "wt-branch").exists())
 
-    def test_runner_force_cleans_copies_and_requires_overlay(self):
-        # The copied checkout must be reset to the requested commit (a plain
-        # checkout preserves dirty synced edits), and a dirty overlay that
-        # cannot run must fail loudly instead of being silently skipped.
-        self.assertIn('"checkout", "-q", "-f"', RUNNER_SRC)
-        self.assertIn('"clean", "-fdx"', RUNNER_SRC)
-        self.assertIn("dirty overlay onto wt-branch failed", RUNNER_SRC)
-        self.assertIn("overlay requires rsync", RUNNER_SRC)
+    def test_runner_resets_copies_to_commits_and_cleans_untracked(self):
+        self._require_runner_disk_headroom()
+        # A plain checkout would preserve the dirty synced edits in both
+        # copies; the base build must see only committed base content and
+        # the branch build only committed branch content (no overlay here).
+        home, records = self._run_runner("reset")
+        self.assertEqual(self._errors(records), [])
+        self.assertEqual((home / "wt-base" / "file.txt").read_text(), "base\n")
+        self.assertFalse((home / "wt-base" / "untracked.txt").exists())
+        self.assertEqual((home / "wt-branch" / "file.txt").read_text(), "branch\n")
+        self.assertFalse((home / "wt-branch" / "untracked.txt").exists())
 
-    def test_valgrind_runner_traces_compiler_children(self):
-        self.assertIn('"--trace-children=yes"', RUNNER_SRC)
+    @unittest.skipUnless(shutil.which("rsync"), "rsync required for dirty overlay")
+    def test_runner_applies_dirty_overlay_to_branch_only(self):
+        self._require_runner_disk_headroom()
+        home, records = self._run_runner("overlay", overlay_dirty=True)
+        self.assertEqual(self._errors(records), [])
+        self.assertEqual((home / "wt-base" / "file.txt").read_text(), "base\n")
+        self.assertFalse((home / "wt-base" / "untracked.txt").exists())
+        self.assertEqual((home / "wt-branch" / "file.txt").read_text(), "dirty\n")
+        self.assertEqual((home / "wt-branch" / "untracked.txt").read_text(),
+                         "untracked\n")
+
+    @unittest.skipUnless(shutil.which("rsync"),
+                         "synced-tree fallback requires the rsync copy path")
+    def test_runner_builds_synced_tree_for_unpushed_branch_sha(self):
+        self._require_runner_disk_headroom()
+        # The branch SHA exists nowhere on the box (unpushed HEAD); with
+        # branch_from_synced the synced copy's content is built as-is.
+        bogus = "0" * 40
+        home, records = self._run_runner(
+            "unpushed", branch_sha=bogus, branch_from_synced=True)
+        self.assertEqual(self._errors(records), [])
+        self.assertEqual((home / "wt-branch" / "file.txt").read_text(), "dirty\n")
+        self.assertTrue(any(r.get("type") == "run" for r in records))
+        # Without the flag the same SHA must fail loudly, before any run.
+        _, strict = self._run_runner("unpushed-strict", branch_sha=bogus)
+        self.assertEqual(len(self._errors(strict)), 1)
+        self.assertFalse(any(r.get("type") == "run" for r in strict))
+
+    def test_branch_from_synced_tree_only_for_unpushed_head(self):
+        repo = self.root / "mini"
+        repo.mkdir()
+        (repo / "Cargo.toml").write_text('[package]\nname = "x"\n')
+        self._git(repo, "init", "-q")
+        sha = self._commit_all(repo, "only commit")
+        # HEAD is that commit and no remote-tracking ref contains it.
+        self.assertTrue(branch_from_synced_tree(repo, sha))
+        # A different (bogus) branch SHA is not HEAD: never synced-tree.
+        self.assertFalse(branch_from_synced_tree(repo, "0" * 40))
+        # Once a remote-tracking ref contains HEAD, it is pushed.
+        self._git(repo, "update-ref", "refs/remotes/origin/main", sha)
+        self.assertFalse(branch_from_synced_tree(repo, sha))
 
     def test_cold_mode_wipes_both_targets_before_every_pair(self):
+        self._require_runner_disk_headroom()
         # --cold must wipe BOTH sides' target dirs at the start of every
-        # pair (not just before each side's first timed run): pair 0 cold
-        # with warm pairs 1+ under-measures dependency/feature trims.
-        self.assertNotIn("cold_done", RUNNER_SRC)
-        pair_loop = RUNNER_SRC.index('for pair in range(cfg["pairs"]):')
-        wipe = RUNNER_SRC.index("for target in targets.values():", pair_loop)
-        runs = RUNNER_SRC.index("for side in order:", pair_loop)
-        self.assertLess(pair_loop, wipe)
-        self.assertLess(wipe, runs)
-        self.assertIn("shutil.rmtree(target, ignore_errors=True)", RUNNER_SRC)
-        # In cold mode the per-run cargo clean is skipped for timed runs
-        # (the pair-start wipe already emptied the target)...
-        self.assertIn('if cfg.get("cold") and tag == "cargo":', RUNNER_SRC)
-        # ...while warm mode still runs cargo clean -p before timed runs.
-        self.assertIn('cfg["clean_argv"]', RUNNER_SRC)
+        # pair (not just pair 0): the fake cargo records whether a sentinel
+        # from an earlier run survives into each timed run.
+        cargo_log = self.root / "cold-cargo.log"
+        clean_log = self.root / "cold-clean.log"
+        marker_code = textwrap.dedent("""\
+            import os
+            from pathlib import Path
+            target = Path(os.environ["CARGO_TARGET_DIR"])
+            target.mkdir(parents=True, exist_ok=True)
+            sentinel = target / "sentinel"
+            with open(os.environ["BB_CARGO_LOG"], "a") as fh:
+                fh.write(("present" if sentinel.exists() else "absent") + chr(10))
+            sentinel.write_text("x")
+            """)
+        clean_code = (
+            "import os; "
+            "open(os.environ['BB_CLEAN_LOG'], 'a').write('clean' + chr(10))"
+        )
+        _, records = self._run_runner(
+            "cold", cold=True, pairs=2,
+            cargo_argv=[sys.executable, "-c", marker_code],
+            clean_argv=[sys.executable, "-c", clean_code],
+            extra_env={"BB_CARGO_LOG": str(cargo_log),
+                       "BB_CLEAN_LOG": str(clean_log)})
+        self.assertEqual(self._errors(records), [])
+        # 2 pairs x 2 sides, each timed run cold -- including pair 1.
+        self.assertEqual(cargo_log.read_text().splitlines(), ["absent"] * 4)
+        # Cold timed runs skip the per-run cargo clean entirely.
+        self.assertFalse(clean_log.exists())
+
+    def test_valgrind_runner_traces_compiler_children(self):
+        self._require_runner_disk_headroom()
+        # The fake valgrind records the argv it is invoked with; cargo runs
+        # rustc as a child process, so the trace must follow exec'd children.
+        fakebin = self.root / "fakebin"
+        fakebin.mkdir()
+        valgrind_log = self.root / "valgrind.log"
+        fake = fakebin / "valgrind"
+        fake.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json
+            import os
+            import sys
+            from pathlib import Path
+            with open(os.environ["BB_VALGRIND_LOG"], "a") as fh:
+                fh.write(json.dumps(sys.argv[1:]) + chr(10))
+            for arg in sys.argv[1:]:
+                if arg.startswith("--callgrind-out-file="):
+                    out = arg.split("=", 1)[1].replace(".%p", ".123")
+                    Path(out).write_text(
+                        "events: Ir" + chr(10) + "summary: 42" + chr(10))
+            """))
+        fake.chmod(0o755)
+        env = {"BB_VALGRIND_LOG": str(valgrind_log),
+               "PATH": f"{fakebin}:{os.environ['PATH']}"}
+        _, records = self._run_runner("valgrind", valgrind_small=True,
+                                      extra_env=env)
+        self.assertEqual(self._errors(records), [])
+        calls = [json.loads(line)
+                 for line in valgrind_log.read_text().splitlines()]
+        self.assertEqual(len(calls), 2)  # one per side
+        for argv in calls:
+            self.assertIn("--trace-children=yes", argv)
+            self.assertIn("--tool=callgrind", argv)
+        ir = {r["side"]: r["ir_total"] for r in records
+              if r.get("type") == "valgrind"}
+        self.assertEqual(ir, {"base": 42, "branch": 42})
 
 
 class BoxHelperFailureTest(unittest.TestCase):

@@ -25,7 +25,13 @@ How a run works:
   two independent checkouts under ``~/wt-base`` and
   ``~/wt-branch`` -- base at the merge-base of ``--branch`` (default
   ``HEAD``) and ``--base`` (default ``origin/main``), branch at the branch
-  SHA. Checkouts live outside the synced tree so the per-poll syncs cannot
+  SHA. Exception: when ``--branch`` resolves to the checked-out ``HEAD``
+  and that commit was never pushed, it exists neither in the box's partial
+  clone nor on GitHub, so no fetch on the box can obtain it; the branch
+  side then uses the synced
+  copy as-is (its files are exactly that commit's content, plus any dirty
+  edits the overlay re-applies) and the report flags ``branch_source``.
+  Checkouts live outside the synced tree so the per-poll syncs cannot
   disturb a build. Each side gets its own ``CARGO_TARGET_DIR``
   (``~/bb-target-base`` / ``~/bb-target-branch``).
 - Unless ``--cold``, each side is warmed once (untimed) so dependencies are
@@ -63,7 +69,12 @@ way and mismatches are reported in ``timings_units_sha256``.
 Dirty worktrees: the branch side is built from the committed branch SHA. If
 the local worktree is dirty, the synced tree is overlaid onto ``~/wt-branch``
 and the report flags ``branch_dirty``/``branch_source`` -- treat such a run
-as indicative only, and commit before trusting it.
+as indicative only, and commit before trusting it. Likewise, an unpushed
+``HEAD`` branch side is built from the synced copy (the overlay above then
+re-applies any dirty edits); its content is the local commit's tree, which
+is exactly what a pushed-``HEAD`` run would build, but ``branch_source``
+says so. A ``--branch`` ref other than ``HEAD`` never takes this path: its
+SHA must be obtainable on the box or the run is a runner-error.
 
 Exit codes: 0 completed (any of win/no-win/exploratory/instruction-*),
 1 local/setup error, 2 runner-error (box lost, poll timeout, runner
@@ -334,7 +345,7 @@ def sha256(path):
             h.update(chunk)
     return h.hexdigest()
 
-def clone_at(dest, sha):
+def clone_at(dest, sha, synced_fallback=False):
     if dest.exists():
         shutil.rmtree(dest)
     # The synced checkout is a blob:none partial clone: a local
@@ -381,6 +392,15 @@ def clone_at(dest, sha):
     if fetched:
         method = fetched
     if not have():
+        if (synced_fallback and method == "rsync from synced checkout"
+                and (dest / "Cargo.toml").is_file()):
+            # Unpushed HEAD: the commit object is on neither the box clone
+            # nor GitHub, but the rsynced files ARE that commit's tree
+            # (blacksmith syncs the worktree files). Build them as-is:
+            # checkout would fail and `clean -fdx` would delete this
+            # commit's new files (untracked relative to the copied .git).
+            # The dirty overlay in main() re-applies on top if dirty.
+            return method + "; synced tree (branch sha unavailable on box)"
         raise RuntimeError(f"{dest.name}: cannot obtain {sha} ({tail(log, 400)})")
     # Force: the rsync copy above carries any dirty synced files into both
     # destinations, and a plain checkout preserves edits whose committed
@@ -420,7 +440,8 @@ def main():
         raise RuntimeError(f"box disk has only {free / 1e9:.1f}GB free (<15GB)")
     wt = {"base": HOME / "wt-base", "branch": HOME / "wt-branch"}
     base_method = clone_at(wt["base"], cfg["base_sha"])
-    branch_method = clone_at(wt["branch"], cfg["branch_sha"])
+    branch_method = clone_at(wt["branch"], cfg["branch_sha"],
+                             synced_fallback=bool(cfg.get("branch_from_synced")))
     emit({"type": "stage", "stage": "cloned", "base_method": base_method,
           "branch_method": branch_method})
     if cfg.get("overlay_dirty"):
@@ -552,6 +573,25 @@ def git(repo: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
+def branch_from_synced_tree(repo: Path, branch_sha: str) -> bool:
+    """True when the branch side must be built from the synced tree on the box.
+
+    Only the ``--branch HEAD`` case qualifies: the branch commit is HEAD
+    and that commit is on no remote-tracking ref, so it was never pushed
+    and the box cannot fetch it. Any other ref resolves to a commit the
+    worktree may not be on, so the runner must obtain the SHA itself or
+    fail.
+    """
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"],
+                          capture_output=True, text=True)
+    if head.returncode != 0 or head.stdout.strip() != branch_sha:
+        return False
+    containing = subprocess.run(
+        ["git", "-C", str(repo), "branch", "-r", "--contains", branch_sha],
+        capture_output=True, text=True)
+    return containing.returncode != 0 or not containing.stdout.strip()
+
+
 def run_box(repo: Path, box_id: str, command: str, timeout: int = 300):
     return subprocess.run(["blacksmith", "testbox", "run", "--id", box_id, command],
                           cwd=repo, capture_output=True, text=True, timeout=timeout)
@@ -624,6 +664,7 @@ def main(argv=None) -> int:
     repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
     base_sha = git(repo, "merge-base", args.branch, args.base)
     branch_sha = git(repo, "rev-parse", f"{args.branch}^{{commit}}")
+    from_synced = branch_from_synced_tree(repo, branch_sha)
     dirty = bool(git(repo, "status", "--porcelain"))
     run_id = datetime.datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + str(int(time.time()) % 100000)
     out_dir = args.out or repo / "target" / "build-bench" / run_id
@@ -648,6 +689,7 @@ def main(argv=None) -> int:
         "run_id": run_id, "crate": args.crate, "bin": args.bin, "pairs": args.pairs,
         "cold": args.cold, "timings": args.timings, "valgrind_small": args.valgrind_small,
         "base_sha": base_sha, "branch_sha": branch_sha, "overlay_dirty": dirty,
+        "branch_from_synced": from_synced,
         "clean_argv": ["cargo", "clean", "-p", args.crate],
         "cargo_argv": cargo_argv(args.step, args.crate, args.bin, args.timings),
         "valgrind_cargo_argv": cargo_argv("check", args.crate, None, timings=False),
@@ -660,7 +702,8 @@ def main(argv=None) -> int:
         "base_ref": args.base, "branch_ref": args.branch,
         "git": {"base_sha": base_sha, "branch_sha": branch_sha},
         "branch_dirty": dirty,
-        "branch_source": "synced-tree-overlay" if dirty else "committed-sha",
+        "branch_source": ("synced-tree-overlay" if dirty else
+                          "synced-tree-unpushed-head" if from_synced else "committed-sha"),
         "sync_dir": args.sync_dir,
         "remote_results_dir": remote_dir,
     }
