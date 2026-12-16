@@ -19,7 +19,9 @@ use crate::{
     text::Text,
 };
 
+mod api_pick;
 mod benchmark;
+pub(crate) use api_pick::ApiPickScreen;
 pub use benchmark::{
     BenchmarkAction, BenchmarkChange, BenchmarkOutcome, BenchmarkResult, BenchmarkRow,
     BenchmarkView,
@@ -1692,7 +1694,14 @@ impl Item {
 
 /// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
 fn shown(item: Item, s: &Settings) -> bool {
+    shown_on(item, s, crate::graphics::MOBILE)
+}
+
+/// [`shown`] on a phone or tablet (`mobile`), whose system owns the whole screen: there is no
+/// window to make fullscreen or display mode to take over, so those rows are left out.
+fn shown_on(item: Item, s: &Settings, mobile: bool) -> bool {
     match item {
+        Item::Vanilla(Opt::Fullscreen | Opt::ExclusiveFullscreen | Opt::ExclusiveMode) => !mobile,
         Item::Horizon(H::Upscaling) => s.horizon.taa,
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
@@ -1890,6 +1899,14 @@ impl Screen for GraphicsScreen {
                 vec![Output::Event(Event::Changed)]
             }
         }
+    }
+    /// A press on Graphics API opens the list of the renderers this system offers; Left and
+    /// Right still step it. With one renderer (macOS, iOS) there is nothing to list.
+    fn choose(&mut self, s: &mut Settings, item: Item) -> Option<Vec<Output>> {
+        let listed = item == Item::Horizon(H::GraphicsApi)
+            && GraphicsApi::choices().len() > 1
+            && item.blocked(s, &self.output).is_none();
+        listed.then(|| vec![Output::Push(OptionsPage::GraphicsApiPick)])
     }
     fn slide(&mut self, s: &mut Settings, item: Item, position: f32) {
         item.set_slider(s, position, &self.output);
@@ -2708,6 +2725,24 @@ mod tests {
         assert!(!shown(upscaling, &s));
         s.horizon.taa = true;
         assert!(shown(upscaling, &s));
+    }
+
+    /// A phone or tablet has no window to make fullscreen: those rows are left out there and
+    /// only there, and the rest of the Display group stays.
+    #[test]
+    fn phones_leave_out_the_window_rows() {
+        let s = Settings::default();
+        for opt in [
+            Opt::Fullscreen,
+            Opt::ExclusiveFullscreen,
+            Opt::ExclusiveMode,
+        ] {
+            assert!(shown_on(Item::Vanilla(opt), &s, false));
+            assert!(!shown_on(Item::Vanilla(opt), &s, true));
+        }
+        for opt in [Opt::Vsync, Opt::MaxFps, Opt::GuiScale] {
+            assert!(shown_on(Item::Vanilla(opt), &s, true));
+        }
     }
 
     #[test]

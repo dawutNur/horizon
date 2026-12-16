@@ -54,6 +54,7 @@ impl OptionsUi {
                 page if Self::graphics_page(page).is_some() => &mut self.graphics,
                 Page::ControllerRadial => &mut self.radial,
                 Page::ControllerRadialPick => &mut self.radial_pick,
+                Page::GraphicsApiPick => &mut self.api_pick,
                 page if Self::controller_page(page).is_some() => &mut self.controller,
                 page if Self::shader_page(page).is_some() => &mut self.shader,
                 Page::PackOptions => &mut self.pack_options,

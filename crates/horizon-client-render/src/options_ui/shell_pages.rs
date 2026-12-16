@@ -21,6 +21,7 @@ impl OptionsUi {
             page if Self::graphics_page(page).is_some() => Some(&self.graphics),
             Page::ControllerRadial => Some(&self.radial),
             Page::ControllerRadialPick => Some(&self.radial_pick),
+            Page::GraphicsApiPick => Some(&self.api_pick),
             page if Self::controller_page(page).is_some() => Some(&self.controller),
             page if Self::shader_page(page).is_some() => Some(&self.shader),
             Page::PackOptions => Some(&self.pack_options),
@@ -35,6 +36,7 @@ impl OptionsUi {
             page if Self::graphics_page(page).is_some() => Some(&mut self.graphics),
             Page::ControllerRadial => Some(&mut self.radial),
             Page::ControllerRadialPick => Some(&mut self.radial_pick),
+            Page::GraphicsApiPick => Some(&mut self.api_pick),
             page if Self::controller_page(page).is_some() => Some(&mut self.controller),
             page if Self::shader_page(page).is_some() => Some(&mut self.shader),
             Page::PackOptions => Some(&mut self.pack_options),
@@ -66,12 +68,13 @@ impl OptionsUi {
             return;
         }
         // Every shell: the click may have changed the page.
-        let shells: [&mut dyn shell::Hosted; 7] = [
+        let shells: [&mut dyn shell::Hosted; 8] = [
             &mut self.extras,
             &mut self.graphics,
             &mut self.controller,
             &mut self.radial,
             &mut self.radial_pick,
+            &mut self.api_pick,
             &mut self.shader,
             &mut self.pack_options,
         ];
@@ -140,12 +143,23 @@ impl OptionsUi {
                         let row = self.radial_pick.screen.open_on(at, &s.controller.radial);
                         self.radial_pick.focus_soon(row);
                     }
+                    // The renderer list opens on the renderer in use.
+                    if page == Page::GraphicsApiPick {
+                        self.api_pick.focus_soon(s.horizon.api);
+                    }
                 }
                 shell::Output::Done => {
-                    // Back from a slot's list, the focus is on the slot.
+                    // Back from a slot's list, the focus is on the slot; from the renderer
+                    // list, on the Graphics API row.
                     let slot = (self.page() == Page::ControllerRadialPick)
                         .then(|| self.radial_pick.screen.at());
+                    let from_api = self.page() == Page::GraphicsApiPick;
                     events.extend(self.back(s));
+                    if from_api {
+                        self.graphics.focus_soon(crate::graphics_ui::Item::Horizon(
+                            crate::graphics_ui::H::GraphicsApi,
+                        ));
+                    }
                     if let Some((page, slot)) = slot {
                         self.radial
                             .focus_soon(crate::radial_editor::RadialRow::Slot(page, slot));
@@ -156,6 +170,10 @@ impl OptionsUi {
         // A pick on a slot's list is a change of the radial page's, which its Undo takes back.
         if self.radial_pick.screen.take_picked() {
             self.radial.changed_elsewhere();
+        }
+        // So is a renderer picked from its list, of the graphics screen's.
+        if self.api_pick.screen.take_picked() {
+            self.graphics.changed_elsewhere();
         }
         // A radial page added or deleted: the one to show now.
         if let Some(page) = self.radial.screen.take_shown() {
