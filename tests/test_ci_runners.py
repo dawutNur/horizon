@@ -62,8 +62,11 @@ def gnu_date() -> bool:
 
 
 # verify's parts: our checks runners only with SELF_HOSTED_CI=all, Blacksmith's otherwise.
+# Blacksmith's runner in horizon-rust/horizon; a fork, which has no Blacksmith account, takes GitHub's own.
+GITHUB_POOL = (r"(?:'blacksmith-\d+vcpu-ubuntu-2404'|\(github\.repository == 'horizon-rust/horizon' && "
+               r"'blacksmith-\d+vcpu-ubuntu-2404' \|\| 'ubuntu-latest'\))")
 ONLY_WITH_ALL = re.compile(r"^\$\{\{ vars\.SELF_HOSTED_CI == 'all' && fromJSON\('\[\"self-hosted\", \"linux\", "
-                           r"\"horizon-checks\"\]'\) \|\| 'blacksmith-\d+vcpu-ubuntu-2404' \}\}$")
+                           r"\"horizon-checks\"\]'\) \|\| " + GITHUB_POOL + r" \}\}$")
 TRUSTED_WRITES = re.compile(r"^\s*(contents|actions|packages|id-token|deployments|attestations): write", re.M)
 # actions: write can start workflows too; cancel-on-close needs it to cancel runs and runs no checkout at all.
 CANCELS_RUNS = {"cancel-on-close.yml cancel"}
@@ -123,7 +126,7 @@ class OwnRunnerTests(unittest.TestCase):
                 continue
             self.assertIn("vars.SELF_HOSTED_CI != 'off'", value, where)
             # Both labels select a GitHub-hosted or Blacksmith Ubuntu runner when our pools are disabled.
-            self.assertRegex(value, r"\|\| '(?:ubuntu-(?:latest|24\.04)|blacksmith-\d+vcpu-ubuntu-2404)' \}\}$", where)
+            self.assertRegex(value, r"\|\| (?:'ubuntu-(?:latest|24\.04)'|" + GITHUB_POOL + r") \}\}$", where)
             if "checks" in pools:
                 # SELF_HOSTED_CI=light: every checks job back to GitHub, the bots stay.
                 self.assertIn("vars.SELF_HOSTED_CI != 'light'", value, where)
@@ -742,7 +745,8 @@ class HostedParityTests(unittest.TestCase):
         for step in job["steps"]:
             self.assertFalse(re.match(r"actions/(checkout|cache)", step.get("uses", "")), step)
         self.assertEqual(self.workflow["jobs"]["plan"]["needs"], "spacing")
-        self.assertEqual(self.workflow["jobs"]["plan"]["if"], "needs.spacing.outputs.go == 'true'")
+        self.assertEqual(self.workflow["jobs"]["plan"]["if"],
+                         "github.repository == 'horizon-rust/horizon' && (needs.spacing.outputs.go == 'true')")
         # The other jobs keep the workflow's contents: read alone.
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         self.assertEqual([name for name, body in self.workflow["jobs"].items() if "permissions" in body], ["spacing"])
@@ -1072,7 +1076,9 @@ class InstallRustTests(unittest.TestCase):
                 path = Path(scratch) / name
                 path.write_text("#!/usr/bin/env bash\n" + body, newline="\n")
                 path.chmod(0o755)
-            env = {**os.environ, "HOSTED": "true", **env, "PATH": scratch + os.pathsep + os.environ["PATH"]}
+            # Not the runner this test runs on: no disk clean-up of the real machine, no writes to its job's env file.
+            outer = {k: v for k, v in os.environ.items() if k not in ("RUNNER_ENVIRONMENT", "GITHUB_ENV")}
+            env = {**outer, "HOSTED": "true", **env, "PATH": scratch + os.pathsep + os.environ["PATH"]}
             return subprocess.run([BASH, str(ROOT / "tools/ci/install_rust.sh"), *packages], env=env,
                                   capture_output=True, text=True, timeout=60)
 
@@ -1149,7 +1155,8 @@ class TryRunTests(unittest.TestCase):
         self.assertIn("STORE: ${{ env.SAVE_BUILD_DISK == 'true' && startsWith(runner.name, 'blacksmith-') }}\n",
                       store[0])
         self.assertIn('if [ "$STORE" = true ]; then\n', store[0])
-        self.assertIn("HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}\n", read[0])
+        self.assertIn("HOSTED: ${{ startsWith(runner.name, 'blacksmith-') || runner.environment == 'github-hosted' }}\n",
+                      read[0])
         self.assertIn('if [ "$HOSTED" = true ]; then\n', read[0])
 
     def test_the_surface_report_gates_pull_requests_beside_the_mod_api_check(self):
@@ -1207,7 +1214,7 @@ class NativeClippyTests(unittest.TestCase):
         self.assertNotIn("outputs:", workflow["verify"])
         self.assertIn("needs: verify-lint", native)
         self.assertIn("if: needs.verify-lint.outputs.rust != 'false'", native)
-        self.assertEqual(parsed["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(parsed["runs-on"], "${{ github.repository != 'horizon-rust/horizon' && matrix.os || matrix.runner }}")
         self.assertEqual(parsed["strategy"]["matrix"]["include"], [
             {"os": "windows-latest", "runner": "windows-latest"},
             {"os": "macos-15", "runner": "blacksmith-6vcpu-macos-15"},

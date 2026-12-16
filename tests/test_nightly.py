@@ -845,7 +845,9 @@ class SdkPairTests(unittest.TestCase):
         command = nightly.signature_check("a" * 40, folder, ["sdk.json"])
         self.assertEqual(command[:6], ["cargo", "run", "--locked", "--quiet", "-p", "horizon-release-sign"])
         arguments = command[command.index("--") + 1:]
-        self.assertEqual(arguments, ["verify", "--repository", "horizon-rust/horizon", "--tag", "sdk-" + "a" * 40,
+        # The repository the run is in (a fork's own keys sign a fork's SDK); horizon-rust/horizon outside Actions.
+        repository = os.environ.get("GITHUB_REPOSITORY", "horizon-rust/horizon")
+        self.assertEqual(arguments, ["verify", "--repository", repository, "--tag", "sdk-" + "a" * 40,
                                      "--only", "sdk.json", str(folder)])
         self.assertNotIn("--publishing", command, "an unsigned SDK is refused, as the launcher refuses it")
 
