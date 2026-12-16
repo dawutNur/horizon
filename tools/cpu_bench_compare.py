@@ -573,34 +573,48 @@ def analyze(results_dir: Path, cfg: dict) -> dict:
     pair_deltas = [r["delta_pct"] for r in pairs_out if r.get("delta_pct") is not None]
     every_better = bool(pair_deltas) and len(pair_deltas) == len(pairs_out) and all(d < 0 for d in pair_deltas)
     beyond_spread = every_better and min(abs(d) for d in pair_deltas) > spread
-    if complete and beyond_spread:
-        verdict = "WIN"
-    elif not complete:
-        verdict = "INCONCLUSIVE (incomplete evidence)"
-    elif not every_better:
-        verdict = "NO WIN"
-    else:
-        verdict = "INCONCLUSIVE (within spread)"
-    sha_lines = []
-    sha_file = results_dir / "sha256.txt"
-    if sha_file.is_file():
-        sha_lines = [ln.strip() for ln in sha_file.read_text().splitlines() if ln.strip()]
     # Oracle agreement is verified only when every valid run produced a
     # checksum; missing readings make it unavailable (None), never identical.
+    # A configured oracle gates WIN: a faster run whose output differs (or
+    # whose checksum is missing) is not evidence of a win.
     if not checksum_configured or checksum_present < valid_runs or valid_runs == 0:
         oracle_identical = None
     else:
         oracle_identical = len(checksums) == 1
-    summary = {
-        "verdict": verdict,
-        "evidence": "every pair lower and smallest |delta%| beyond within-side spread"
-        if verdict == "WIN"
-        else (
+    oracle_mismatch = oracle_identical is False
+    oracle_missing = checksum_configured and oracle_identical is None
+    if complete and beyond_spread and not oracle_mismatch and not oracle_missing:
+        verdict = "WIN"
+    elif not complete:
+        verdict = "INCONCLUSIVE (incomplete evidence)"
+    elif oracle_mismatch:
+        verdict = "INCONCLUSIVE (checksum oracle mismatch)"
+    elif oracle_missing:
+        verdict = "INCONCLUSIVE (checksum oracle unavailable)"
+    elif not every_better:
+        verdict = "NO WIN"
+    else:
+        verdict = "INCONCLUSIVE (within spread)"
+    if verdict == "WIN":
+        evidence = "every pair lower and smallest |delta%| beyond within-side spread"
+    elif verdict.startswith("INCONCLUSIVE (incomplete"):
+        evidence = (
             "incomplete evidence: failed/missing runs excluded, WIN requires "
             "every requested pair with both repetitions per side"
-            if verdict.startswith("INCONCLUSIVE (incomplete")
-            else "no win: not every pair lower beyond spread"
-        ),
+        )
+    elif verdict == "INCONCLUSIVE (checksum oracle mismatch)":
+        evidence = "checksum oracle readings differ across valid runs; a faster run that changes output is not a win"
+    elif verdict == "INCONCLUSIVE (checksum oracle unavailable)":
+        evidence = "checksum oracle configured but missing on some valid runs; WIN requires every valid run to produce a checksum"
+    else:
+        evidence = "no win: not every pair lower beyond spread"
+    sha_lines = []
+    sha_file = results_dir / "sha256.txt"
+    if sha_file.is_file():
+        sha_lines = [ln.strip() for ln in sha_file.read_text().splitlines() if ln.strip()]
+    summary = {
+        "verdict": verdict,
+        "evidence": evidence,
         "pairs": pairs_out,
         "n_pairs": len(pairs_out),
         "expected_pairs": expected_pairs,

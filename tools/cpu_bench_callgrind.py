@@ -470,8 +470,15 @@ def analyze(results_dir: Path, cfg: dict) -> dict:
         if irs.get("base") and irs.get("branch") is not None:
             out["delta_ir"] = irs["branch"] - irs["base"]
             out["delta_pct"] = out["delta_ir"] / irs["base"] * 100.0
+        # A configured checksum oracle gates WIN: a lower Ir whose output
+        # differs (or whose checksum reading is missing) is not a win.
+        checksum_identical = oracle(out["base"]["checksum"], out["branch"]["checksum"]) if regex else None
         if not both_completed:
             out["verdict"] = "INCOMPLETE (a side exited nonzero or produced no Ir; partial counts kept for diagnosis)"
+        elif regex and checksum_identical is False:
+            out["verdict"] = "INCONCLUSIVE (checksum oracle mismatch)"
+        elif regex and checksum_identical is None:
+            out["verdict"] = "INCONCLUSIVE (checksum oracle unavailable)"
         elif "delta_ir" in out:
             out["verdict"] = "WIN (Ir drop)" if out["delta_ir"] < 0 else "NO WIN"
     if sides == ["base", "branch"]:
@@ -559,10 +566,12 @@ def main(argv=None) -> int:
         raise SystemExit("--package/-p and --example are required (or use --profile-all)")
     if mode == "profile-all" and (
         args.package or args.example or args.bench_args or args.extra_cargo_arg
+        or args.base_ref or args.checksum_regex or not args.require_differ
     ):
         raise SystemExit(
             "--profile-all uses fixed presets: --package/--example/bench args/"
-            "--extra-cargo-arg are not supported with it"
+            "--extra-cargo-arg/--base-ref/--checksum-regex/--no-require-differ "
+            "are not supported with it"
         )
     cbc.validate_regex("--checksum-regex", args.checksum_regex)
 

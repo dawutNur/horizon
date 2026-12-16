@@ -38,8 +38,10 @@ diagnosis. In `--profile-all`, partial profiles (nonzero exit) are likewise
 listed separately and excluded from the completed-work ranking/total/shares.
 Checksum agreement is reported `identical` only when every valid run produced
 a checksum and all agree; a missing reading on any run makes the oracle
-unavailable, never a match. Base-vs-base runs must report no win — the smoke
-test used while developing these instruments (see results below).
+unavailable, never a match. When a checksum oracle is configured it also
+gates any WIN in both instruments — a mismatched (or missing) oracle reading
+makes the verdict inconclusive, never a win. Base-vs-base runs must report
+no win — the smoke test used while developing these instruments (see results below).
 
 ## `tools/cpu_bench_compare.py`
 
