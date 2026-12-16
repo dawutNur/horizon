@@ -131,6 +131,13 @@ impl DebugCharts {
     /// tick method for `method` (`MinecraftServer.logFullTickTime` and
     /// `logTickMethodTime`): the full tick runs from one start to the next,
     /// and what the tick method leaves of it is idle.
+    /// `MinecraftServer.logFullTickTime` advances its last-tick clock every
+    /// tick, even when tick-time logging is disabled (`isTickTimeLoggingEnabled`
+    /// false): the next logged tick's full dimension spans only since this
+    /// tick, not since the last logged one.
+    pub fn note_tick(&mut self, started: Instant) {
+        self.previous_tick = Some(started);
+    }
     pub fn log_tick(&mut self, started: Instant, method: Duration) {
         let method = method.as_nanos() as i64;
         let full = self

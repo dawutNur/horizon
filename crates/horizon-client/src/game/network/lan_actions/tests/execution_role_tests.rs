@@ -329,8 +329,25 @@ fn dedicated_tick_samples_reach_subscribers_only_on_a_dedicated_server() {
             .unwrap()
             .hub
             .request_debug_subscriptions(12, &[]);
-        game.emit_dedicated_tick_sample(Instant::now(), Duration::from_millis(5));
+        let unsubscribed = Instant::now();
+        game.emit_dedicated_tick_sample(unsubscribed, Duration::from_millis(5));
         assert!(samples(&rx).is_empty(), "no subscriber, no sample");
         assert_eq!(game.debug_charts.tick_times.len(), 1);
+
+        // `logFullTickTime` still advanced its clock for that tick, so the
+        // next subscribed sample's full dimension spans 50 ms from it, not
+        // the gap since the last logged tick.
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .request_debug_subscriptions(12, &[DEDICATED_SERVER_TICK_TIME]);
+        game.emit_dedicated_tick_sample(
+            unsubscribed + Duration::from_millis(50),
+            Duration::from_millis(5),
+        );
+        let sent = samples(&rx);
+        assert_eq!(sent.len(), 1, "one sample packet: {sent:?}");
+        assert_eq!(sent[0].0[0], 50_000_000, "full tick since the unsubscribed tick");
     });
 }
