@@ -152,7 +152,7 @@ def compare_results(base_docs, branch_docs):
     """base_docs/branch_docs: list of (parsed_json_or_None, wall_seconds).
 
     Returns (report_dict, exit_code). Exit 2 = a run failed or produced no
-    parsed phases; 3 = a side's output_hash changed across repeats;
+    parsed phase samples; 3 = a side's output_hash changed across repeats;
     4 = base/branch hashes differ; 0 = clean.
     """
     base = _side_stats(base_docs)
@@ -170,8 +170,13 @@ def compare_results(base_docs, branch_docs):
         log("ERROR: one or more runs failed (nonzero exit or unparsed stdout); rejecting them")
         if code == 0:
             code = 2
-    if not base_docs or not branch_docs or not base["phases"] or not branch["phases"]:
-        log("ERROR: a side has no runs or no parsed phases; not a successful measurement")
+    def _has_samples(side):
+        return any(phase.get("samples") for phase in side["phases"].values())
+
+    if (not base_docs or not branch_docs or not base["phases"] or not branch["phases"]
+            or not _has_samples(base) or not _has_samples(branch)):
+        log("ERROR: a side has no runs, no parsed phases, or no phase samples; "
+            "not a successful measurement")
         if code == 0:
             code = 2
     rows = {}
@@ -460,12 +465,23 @@ def launch_detached(box, tag, script):
 def poll_box(box, tag, timeout_s):
     deadline = time.time() + timeout_s
     last = ""
+    consecutive_failures = 0
     while time.time() < deadline:
         rc, out = box_run(box, f"echo LBSTATUS:$(cat $HOME/lbench/{tag}.status 2>/dev/null || echo starting)", timeout=120)
         status = ""
         for line in out.splitlines():
             if line.strip().startswith("LBSTATUS:"):
                 status = line.strip().split(":", 1)[1].strip()
+        if rc != 0 or not status:
+            consecutive_failures += 1
+            log(f"box poll failed ({consecutive_failures} in a row, rc={rc}); "
+                f"box may be dead or expired:\n{out[-1000:]}")
+            if consecutive_failures >= 3:
+                log(f"box poll failed {consecutive_failures} times in a row; giving up on {box}")
+                return False
+            time.sleep(15)
+            continue
+        consecutive_failures = 0
         if status != last:
             log(f"box status: {status}")
             last = status
@@ -561,8 +577,14 @@ def compare_from_results(results_dir, tag, extra_meta, remote_ok=True):
     callgrind = None
     cg_failed = False
     bf, tf = results_dir / "callgrind-base.out", results_dir / "callgrind-branch.out"
-    if bf.exists() and tf.exists():
+    cg_present = (bf.exists() or tf.exists()
+                  or any((results_dir / f"callgrind-{side}.exit").exists()
+                         for side in ("base", "branch")))
+    if extra_meta.get("callgrind_requested") or cg_present:
+        # Check each side independently: a one-sided profile failure (exit
+        # file present, .out missing) must fail the run, not skip the check.
         for side in ("base", "branch"):
+            out_f = results_dir / f"callgrind-{side}.out"
             ef = results_dir / f"callgrind-{side}.exit"
             if ef.exists():
                 try:
@@ -572,12 +594,13 @@ def compare_from_results(results_dir, tag, extra_meta, remote_ok=True):
                 if rc != 0:
                     log(f"ERROR: callgrind-{side} exited with status {rc!r}; rejecting callgrind results")
                     cg_failed = True
+            if not out_f.exists():
+                log(f"ERROR: callgrind-{side}.out is missing; rejecting callgrind results "
+                    "(profile failed or valgrind missing on box? see run.log)")
+                cg_failed = True
         if not cg_failed:
             callgrind = {"callgrind": compare_callgrind(
                 bf.read_text(errors="replace"), tf.read_text(errors="replace"), "callgrind")}
-    elif extra_meta.get("callgrind_requested"):
-        log("WARNING: --callgrind was requested but no callgrind outputs were downloaded "
-            "(valgrind missing on box? see run.log)")
     print_table(report, callgrind)
     if code == 4 and extra_meta.get("allow_hash_change"):
         log("output_hash mismatch downgraded by --allow-hash-change")
