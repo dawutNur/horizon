@@ -4067,12 +4067,18 @@ pub fn walk_target_value(m: &Mob, w: &MobWorld, p: [i32; 3]) -> f32 {
 /// The highest value [`walk_target_value`] can return for this mob, where
 /// the branches above cap it without reading a block: `Some(10.0)` where a
 /// branch answers 10.0 at most, `Some(0.0)` where every branch answers 0.0,
-/// and the hostile branch's cap, `-(brightness - 0.5)` at the darkest light
-/// level the dimension's ambient allows (its brightness curve rises from
-/// the ambient at level 0) — only for an ambient in `[0, 1]`, where that
-/// curve does rise. The branches that answer `light()` off their best block
-/// (turtle, mooshroom, other animals) cap at 10.0 only while that light tops
-/// out at 0.5, i.e. an ambient of at most 1 — brightness runs from the
+/// and the hostile branch's cap, the exact f32 maximum of
+/// `-(brightness - 0.5)` over light levels 0..=15 at the dimension's
+/// ambient — only for an ambient in `[0, 1]`, where that curve rises.
+/// Taking the maximum over the rounded curve, rather than the closed
+/// form `0.5 - ambient`, matters: the curve can round 1 ulp below the
+/// ambient (level 4 at an ambient just below 1), scoring 1 ulp above
+/// `0.5 - ambient`, so the closed form would undershoot the true cap
+/// and let `pick_best` skip that better candidate after an earlier one
+/// reached the closed form. The branches that answer `light()` off
+/// their best block (turtle, mooshroom, other animals) cap at 10.0 only
+/// while that light tops out at 0.5, i.e. an ambient of at most 1 —
+/// brightness runs from the
 /// ambient at level 0 to 1 at level 15, so past 1 a dark cell's light alone
 /// beats 10 once the ambient passes 10.5, and no cap is proven there.
 /// Silverfish (10 on an infested host, else the hostile branch) keeps the
@@ -4114,7 +4120,18 @@ pub fn walk_target_ceiling(m: &Mob, w: &MobWorld) -> Option<f32> {
             Species::Slime | Species::MagmaCube | Species::Ghast | Species::Phantom
         )
     {
-        return (0.0..=1.0).contains(&ambient).then_some(0.5 - ambient);
+        if !(0.0..=1.0).contains(&ambient) {
+            return None;
+        }
+        // The rounded curve can dip below the ambient (see the doc
+        // comment), so `0.5 - ambient` is not quite an upper bound; the
+        // maximum over every level `brightness` can produce is.
+        let mut ceiling = f32::NEG_INFINITY;
+        for level in 0u8..=15 {
+            let score = -(crate::screen_effects::lightmap_brightness(ambient, level) - 0.5);
+            ceiling = ceiling.max(score);
+        }
+        return Some(ceiling);
     }
     if m.kind.flags.animal {
         return (ambient <= 1.0).then_some(10.0);
@@ -7821,7 +7838,9 @@ mod walk_target_ceiling_tests {
     /// `light()` alone beats an animal's (or turtle's) 10.0 best-block
     /// score, and below 0 a silverfish's hostile fallback beats its 10.0
     /// infested-host score — so both answer no ceiling there, and the
-    /// in-range caps the ceiling skip relies on are unchanged.
+    /// in-range caps the ceiling skip relies on are unchanged. A hostile's
+    /// ceiling is the rounded curve's true maximum, which can sit 1 ulp
+    /// above the closed form `0.5 - ambient`.
     #[test]
     #[ignore = "daily"]
     fn light_dependent_ceilings_gate_on_the_ambient_range() {
@@ -7850,6 +7869,15 @@ mod walk_target_ceiling_tests {
                 assert_eq!(ceiling("minecraft:turtle", 100.0), None);
                 assert_eq!(ceiling("minecraft:silverfish", 0.0), Some(10.0));
                 assert_eq!(ceiling("minecraft:silverfish", -20.0), None);
+                // Just below an ambient of 1 the brightness curve rounds
+                // 1 ulp below the ambient at level 4, so a hostile scores
+                // higher there than at level 0: the ceiling is that true
+                // maximum (-0.49999988), not `0.5 - ambient` (-0.49999994),
+                // which `pick_best` would wrongly treat as unreachable.
+                assert_eq!(
+                    ceiling("minecraft:zombie", 0.99999994),
+                    Some(-0.49999988)
+                );
             },
         );
         assert!(ran, "vanilla data is missing");
