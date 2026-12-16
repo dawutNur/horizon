@@ -2425,6 +2425,10 @@ pub struct Renderer {
     /// panics when such a surface is acquired from (it never had one that
     /// worked), so frames configure it again first and skip until it takes.
     surface_unconfigured: bool,
+    /// The window system took the native window away (Android, when the app leaves the
+    /// foreground) and the surface was let go of ([`Renderer::lose_surface`]): frames are refused
+    /// until [`Renderer::regain_surface`] makes one again.
+    window_lost: bool,
     /// The last `configure_surface` failed, so a resize to the same size configures it again.
     configure_failed: bool,
     /// The last frame's statistics, all of one frame (`show_stats`): its sections drawn
@@ -5792,6 +5796,7 @@ impl Renderer {
             refusal: None,
             acquire_validation_failures: 0,
             surface_unconfigured: false,
+            window_lost: false,
             configure_failed: false,
             drawn_sections: 0,
             section_draws: 0,
@@ -6137,6 +6142,30 @@ impl Renderer {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
+    }
+    /// Let go of the window surface because the window system destroyed the native window under
+    /// it (winit's `suspended` on Android). Frames are refused until [`Self::regain_surface`].
+    pub fn lose_surface(&mut self) {
+        if self.offscreen.is_some() || self.window_lost {
+            return;
+        }
+        self.frame_gen.stop();
+        self.stop_display_reader();
+        self.queue.wait();
+        self.surface = None;
+        *self
+            .spare_surface
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.window_lost = true;
+    }
+    /// A new surface on the window after [`Self::lose_surface`] (winit's `resumed` on Android,
+    /// when the native window exists again). Without a lost surface it does nothing.
+    pub fn regain_surface(&mut self) -> Result<()> {
+        if !std::mem::take(&mut self.window_lost) {
+            return Ok(());
+        }
+        self.recreate_surface()
     }
     /// Reattach a window after surface loss or a failed renderer replacement.
     pub fn recreate_surface(&mut self) -> Result<()> {
@@ -9595,7 +9624,7 @@ impl Renderer {
     /// and halved for each time it ran out of video memory.
     fn screenshot_size(&self) -> Option<[u32; 2]> {
         let request = self.screenshot.as_ref()?;
-        if !request.scaled || request.size.is_some() || self.suspended {
+        if !request.scaled || request.size.is_some() || self.suspended || self.window_lost {
             return None;
         }
         let window = [self.config.width, self.config.height];
@@ -9748,7 +9777,7 @@ impl Renderer {
         if let Some(mesh_terrain) = &mut self.mesh_terrain {
             mesh_terrain.store.trim(|page| self.arena.has_page(page));
         }
-        if self.suspended {
+        if self.suspended || self.window_lost {
             return self.refuse(NotDrawn::Suspended);
         }
         // A window frame without the room for a target it draws into is skipped before it takes

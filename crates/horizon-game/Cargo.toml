@@ -14,6 +14,10 @@ horizon-mod-package = { path = "../horizon-mod-package", default-features = fals
 
 horizon-mod-host = { path = "../horizon-mod-host", default-features = false }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# The activity `android_main` is given (`set_android_app`).
+winit = { version = "0.30.13", features = ["android-native-activity"] }
+
 [lints]
 workspace = true
 

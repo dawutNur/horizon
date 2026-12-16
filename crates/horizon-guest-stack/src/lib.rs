@@ -308,6 +308,10 @@ pub fn check_current() -> Result<(), &'static str> {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_vendor = "apple", windows)),
+    allow(dead_code)
+)]
 const REQUIRED: usize = GUEST_STACK_BYTES + HOST_HEADROOM;
 
 /// A refusal naming what was measured. Leaked once per refusing thread: `check_current` keeps it

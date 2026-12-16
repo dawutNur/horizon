@@ -1,0 +1,59 @@
+name: android
+# Builds the Android APK (docs/android.md): the game's native library for arm64-v8a with the runner's NDK, then the
+# Gradle app in packaging/android (R8, resource shrinking, compressed native library), signed with a debug key so it
+# installs for testing. The APK is this run's `horizon-android-apk` artifact. No secret and no vanilla data: the
+# player copies prepared resources onto the device.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - crates/horizon-android/**
+      - packaging/android/**
+      - tools/android_apk.py
+      - .github/workflows/android.yml
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: The NDK and Gradle
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}"
+          version="$(sed -n 's/^Pkg.Revision *= *//p' "$ndk/source.properties")"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_VERSION=$version" >> "$GITHUB_ENV"
+          curl -sSfL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "GRADLE=$RUNNER_TEMP/gradle-8.14.3/bin/gradle" >> "$GITHUB_ENV"
+      - name: Build the APK
+        env:
+          HORIZON_VERSION: 0.1.0-${{ github.run_number }}
+        run: python3 tools/android_apk.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-android-apk
+          path: packaging/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14

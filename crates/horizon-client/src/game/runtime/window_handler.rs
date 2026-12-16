@@ -612,6 +612,13 @@ impl Game<'_> {
 impl ApplicationHandler for Game<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            // Back in the foreground (Android): a new surface on the window.
+            if let Some(renderer) = &mut self.renderer
+                && let Err(e) = renderer.regain_surface()
+            {
+                self.error = Some(e.into());
+                event_loop.exit();
+            }
             return;
         }
         debug_keys::warm_debug_cpu();
@@ -671,6 +678,13 @@ impl ApplicationHandler for Game<'_> {
         self.ime_area = None;
         self.apply_settings();
         self.previous = Instant::now();
+    }
+    /// Android destroys the native window when the app leaves the foreground: the renderer lets
+    /// go of its surface until `resumed` brings the window back.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.lose_surface();
+        }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
