@@ -199,12 +199,19 @@ impl Options {
             .parent()
             .ok_or("missing executable directory")?
             .join("resources");
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let resources = if sibling.join("horizon-resources.json").exists() {
+            sibling
+        } else {
+            std::path::Path::new(".local/horizon-client").join(horizon_core::VANILLA_VERSION)
+        };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let resources = {
+            let _ = sibling;
+            phone_resources(&context.game_dir)
+        };
         let mut o = Self {
-            resources: if sibling.join("horizon-resources.json").exists() {
-                sibling
-            } else {
-                std::path::Path::new(".local/horizon-client").join(horizon_core::VANILLA_VERSION)
-            },
+            resources,
             distance: 12,
             distance_override: None,
             seed: None,
@@ -431,6 +438,22 @@ impl Options {
         o.validate_developer_single_player()?;
         Ok(Some(o))
     }
+}
+
+/// A phone's resources: `resources/<version>` in the game folder, after importing the bundle the
+/// player copied into the game folder, if there is one (docs/mobile-resources.md). A refused
+/// bundle is logged and left in place; the game then reports the resources missing as anywhere.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn phone_resources(game_dir: &std::path::Path) -> PathBuf {
+    let parent = game_dir.join("resources");
+    let version = horizon_core::VANILLA_VERSION;
+    let log = |line: &str| log::info!("Horizon: {line}");
+    let progress = |_: f32| {};
+    if let Err(e) = horizon_prepare::bundle::import_pending(game_dir, &parent, version, &log, &progress)
+    {
+        log::error!("Horizon: the resource bundle was not imported: {e}");
+    }
+    parent.join(version)
 }
 
 fn parse_convert_args(args: &[String], resources: &mut PathBuf) -> Result<Option<ConvertOptions>> {

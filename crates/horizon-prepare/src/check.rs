@@ -34,6 +34,21 @@ pub(crate) fn remove_stamp(resources: &Path) -> Result<(), String> {
 /// empty when they are complete and current. Err when `root` has no readable research-lock.json.
 pub fn check(root: &Path, resources: &Path) -> Result<Vec<String>, String> {
     let lock = Lock::read(root)?;
+    let mut lacking = check_prepared(resources, &lock.version)?;
+    if !resources.join("horizon-resources.json").is_file() {
+        // Nothing is prepared: preparing is the one thing to do.
+        return Ok(lacking);
+    }
+    for (command, what) in missing_extras(resources) {
+        lacking.push(format!("{what} missing: horizon-prepare {command}"));
+    }
+    Ok(lacking)
+}
+
+/// `check` without the extras and without a version folder: whether `resources` were prepared,
+/// for `minecraft`, in this preparer's layout and output version. A phone importing a bundle
+/// (`crate::bundle`) asks this with the version the game pins, as it has no research-lock.json.
+pub fn check_prepared(resources: &Path, minecraft: &str) -> Result<Vec<String>, String> {
     let manifest_path = resources.join("horizon-resources.json");
     if !manifest_path.is_file() {
         return Ok(vec![format!(
@@ -50,12 +65,11 @@ pub fn check(root: &Path, resources: &Path) -> Result<Vec<String>, String> {
             int(manifest.get("schema")).map_or("none".into(), |s| s.to_string())
         ));
     }
-    let minecraft = manifest.get("minecraft").and_then(Value::as_str);
-    if minecraft != Some(lock.version.as_str()) {
+    let prepared_for = manifest.get("minecraft").and_then(Value::as_str);
+    if prepared_for != Some(minecraft) {
         lacking.push(format!(
-            "prepared for Minecraft {}, this preparer pins {}: horizon-prepare --prepare",
-            minecraft.unwrap_or("unknown"),
-            lock.version
+            "prepared for Minecraft {}, this preparer pins {minecraft}: horizon-prepare --prepare",
+            prepared_for.unwrap_or("unknown"),
         ));
     }
     let stamp = read_json(&resources.join(STAMP)).ok();
@@ -65,9 +79,6 @@ pub fn check(root: &Path, resources: &Path) -> Result<Vec<String>, String> {
             "made by output version {}, this preparer makes {OUTPUT_VERSION}: horizon-prepare --prepare",
             made_by.map_or("unknown".into(), |v| v.to_string())
         ));
-    }
-    for (command, what) in missing_extras(resources) {
-        lacking.push(format!("{what} missing: horizon-prepare {command}"));
     }
     Ok(lacking)
 }
