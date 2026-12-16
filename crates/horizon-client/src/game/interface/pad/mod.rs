@@ -521,6 +521,10 @@ impl Game<'_> {
         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
         let mut state = hardware.merge(&self.pad.injected);
+        // Left-handed: everything downstream (moving, looking, menus) reads the swapped sticks.
+        if self.settings.controller.swap_sticks {
+            std::mem::swap(&mut state.left, &mut state.right);
+        }
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
