@@ -366,7 +366,7 @@ mod mod_parrot_tests {
         uuid
     }
 
-    fn parrot_mobs(game: &Game<'_>) -> Vec<&Mob> {
+    fn parrot_mobs<'a>(game: &'a Game<'_>) -> Vec<&'a Mob> {
         game.mobs
             .iter()
             .filter(|m| !m.removed && m.species() == Species::Parrot)

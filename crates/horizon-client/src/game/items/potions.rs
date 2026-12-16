@@ -61,7 +61,12 @@ impl CloudSettings {
     }
 }
 
-/// A thrown splash or lingering potion in flight.
+/// A thrown splash or lingering potion in flight. It carries no rotation:
+/// vanilla's `Projectile.updateRotation` turns its tracked `xRot`/`yRot`
+/// toward the motion every tick, but nothing here can show it — the renderer
+/// billboards the item to the camera, the LAN sync carries only position and
+/// motion, and the potion is not saved with its chunk. (The projectiles-list
+/// potions do keep a rotation, in `projectiles.rs`.)
 #[derive(Clone, Debug)]
 pub(super) struct ThrownPotion {
     /// Its entity id once a server's clients track it (0 until then).
@@ -2824,10 +2829,10 @@ impl Game<'_> {
         });
         let margin = 2.0 + (largest - 1.8);
         let reach = splash_area(at).inflate(Vec3::new(margin, margin, margin));
-        self.for_each_player_meeting(reach, |g| {
-            g.splash_on_player(&effects, at, age, owner, duration_scale)
-        });
         // Mobs take the instant effects (undead invert healing and harming).
+        // Collected before the player pass: a parrot released from a
+        // shoulder inside that pass is a new mob and must not be hit by
+        // this same splash (vanilla gathers its targets first).
         let undead = &self.stations().enchantments.entity_tags;
         let mut hits = Vec::new();
         for (i, m) in self.mobs.iter().enumerate() {
@@ -2840,6 +2845,9 @@ impl Game<'_> {
                 hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
+        self.for_each_player_meeting(reach, |g| {
+            g.splash_on_player(&effects, at, age, owner, duration_scale)
+        });
         for (i, intensity, inverted) in hits {
             for e in &effects {
                 let amp = e.amplifier;

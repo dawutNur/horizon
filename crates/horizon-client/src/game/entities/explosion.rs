@@ -1335,6 +1335,10 @@ impl Game<'_> {
             knockback,
             flying_knockback,
         };
+        // Captured before the player hurts: a parrot released from a
+        // shoulder inside a hurt is a new entity and must not be hit by
+        // this same blast (vanilla gathers the affected list first).
+        let mut cursor = self.entity_id_cursor();
         let own = if self
             .lan_acting_entity
             .is_some_and(|id| !self.combat.visits(id))
@@ -1440,7 +1444,6 @@ impl Game<'_> {
         // outside the storages (players, frames, paintings, cushions,
         // crystals, the dragon, hooks) answer no handle here: the player walk
         // and their own passes read the list for them.
-        let mut cursor = self.entity_id_cursor();
         let mut listed_at = 0;
         loop {
             let next = if let Some(list) = self.combat.blast_hit_list.as_ref() {
@@ -2220,11 +2223,11 @@ impl Game<'_> {
                     hit += 1;
                 }
             }
-            let first_entity = self.next_entity;
             let before = std::mem::take(&mut drops.departures);
+            let existing_dropped = (!before.is_empty()).then(|| self.provenance_dropped_snapshot());
             self.spawn_explosion_drops(drops);
-            if !before.is_empty() {
-                self.record_provenance_block_departure(first_entity, &before);
+            if let Some(existing_dropped) = existing_dropped {
+                self.record_provenance_block_departure(&existing_dropped, &before);
             }
         }
         if fire {
