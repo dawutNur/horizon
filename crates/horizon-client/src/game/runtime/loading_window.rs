@@ -115,6 +115,7 @@ pub(super) fn build_renderer(
         atlas.sunrise_shader.as_deref(),
     );
     renderer.set_lightmap_shader(atlas.lightmap_shader.as_deref());
+    renderer.set_light_palettes(assets.lightmaps.clone());
     renderer.set_custom_sky(&*pack.custom_sky);
     renderer.set_shared_material_maps(&atlas.material_maps);
     let cit_glints = pack.item_renderer.cit.as_ref().map(|c| &c.glint_textures);
@@ -255,7 +256,7 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
         outline: Vec::new(),
         outline_after_terrain: false,
         outline_high_contrast: false,
-        pvp: Default::default(),
+        look: Default::default(),
         debug_lines: &[],
         debug_lines_on_top: &[],
         debug_crosshair: &[],
@@ -510,10 +511,14 @@ pub(super) fn start_game<'a>(
                 .with_user(|| game.options.player_name());
             title.last_server = game.settings.file.string("lastServer");
             title.skip_multiplayer_warning = game.settings.file.bool("skipMultiplayerWarning");
-            // Gui.addInitialScreens: the accessibility onboarding comes first.
-            if game.settings.file.bool("onboardAccessibility") {
+            // Gui.addInitialScreens: the accessibility onboarding comes first,
+            // and having queued it makes the initial title keep its logo
+            // through the fade-in (`new TitleScreen(true, LogoRenderer(keep))`).
+            let onboarding = game.settings.file.bool("onboardAccessibility");
+            if onboarding {
                 title.start_onboarding();
             }
+            title.start_title_fade(onboarding);
             game.show_title(title);
         }
     }
