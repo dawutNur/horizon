@@ -170,17 +170,21 @@ pub(in crate::game) fn block_state_parts(tag: &Tag) -> Option<(String, Vec<(Stri
             let id = ["id", "Name"]
                 .iter()
                 .find_map(|key| map.get(&(*key).into()).and_then(text))?;
-            let props = ["properties", "Properties"]
-                .iter()
-                .find_map(|key| match map.get(&(*key).into()) {
-                    Some(Tag::Compound(p)) => Some(
-                        p.iter()
-                            .filter_map(|(k, v)| text(v).map(|v| (k.to_string_lossy(), v)))
-                            .collect::<Vec<_>>(),
-                    ),
-                    _ => None,
-                })
-                .unwrap_or_default();
+            // `FULL_CODEC` reads `properties` as a string map: a present
+            // `properties` that is no such map (or carries a non-string
+            // value) refuses the whole state, never a dropped property.
+            let mut props = Vec::new();
+            for key in ["properties", "Properties"] {
+                if let Some(value) = map.get(&key.into()) {
+                    let Tag::Compound(p) = value else {
+                        return None;
+                    };
+                    for (k, v) in p {
+                        props.push((k.to_string_lossy(), text(v)?));
+                    }
+                    break;
+                }
+            }
             Some((normalize(id.trim()), props))
         }
         _ => None,
@@ -217,7 +221,12 @@ pub(in crate::game) fn particle_options(
     map: &Compound,
 ) -> Option<ParticleOptions> {
     let field = |key: &str| map.get(&key.into());
-    let float = |key: &str, default: f32| field(key).and_then(tag_f32).unwrap_or(default);
+    // An optional float field (`power`): absent takes the default, present
+    // must decode as a number or the whole options refuse.
+    let optional_float = |key: &str, default: f32| match field(key) {
+        Some(value) => tag_f32(value),
+        None => Some(default),
+    };
     // ScalableParticleOptionsBase.SCALE: required, within [0.01, 4].
     let scale = || {
         field("scale")
@@ -272,13 +281,13 @@ pub(in crate::game) fn particle_options(
                 None => [1.0; 3],
             };
             ParticleOptions {
-                scale: float("power", 1.0),
+                scale: optional_float("power", 1.0)?,
                 ..ParticleOptions::colored(ty, [r, g, b, 1.0])
             }
         }
         // PowerParticleOption.
         ParticleType::DragonBreath => ParticleOptions {
-            scale: float("power", 1.0),
+            scale: optional_float("power", 1.0)?,
             ..ParticleOptions::simple(ty)
         },
         // SculkChargeParticleOptions.roll and ShriekParticleOption.delay are required.
@@ -434,6 +443,25 @@ mod tests {
         );
         let spell = decode(vec![("type", s("effect"))]).unwrap();
         assert_eq!(spell.color[..3], [1.0, 1.0, 1.0]);
+        // SpellParticleOption: a present `power` (or colour) that does not
+        // decode as its codec reads it refuses the whole options.
+        assert_eq!(
+            decode(vec![("type", s("effect")), ("power", flt(2.0))])
+                .unwrap()
+                .scale,
+            2.0
+        );
+        assert!(decode(vec![("type", s("effect")), ("power", s("fast"))]).is_none());
+        assert!(
+            decode(vec![
+                ("type", s("effect")),
+                ("color", s("red")),
+                ("power", Tag::Int(1))
+            ])
+            .is_none()
+        );
+        assert!(decode(vec![("type", s("instant_effect")), ("power", s("fast"))]).is_none());
+        assert!(decode(vec![("type", s("dragon_breath")), ("power", s("fast"))]).is_none());
         let vibration = decode(vec![
             ("type", s("vibration")),
             (
@@ -575,6 +603,22 @@ mod tests {
             Some("minecraft:oak_log[axis=y]".into())
         );
         assert_eq!(block_state_parts(&Tag::Int(3)), None);
+        // `FULL_CODEC`'s string map: a non-string property value (or a
+        // `properties` that is no map) refuses the whole state.
+        assert_eq!(
+            block_state_parts(&Tag::compound([
+                ("id", s("minecraft:oak_log")),
+                ("properties", Tag::compound([("axis", Tag::Int(1))])),
+            ])),
+            None
+        );
+        assert_eq!(
+            block_state_parts(&Tag::compound([
+                ("id", s("minecraft:oak_log")),
+                ("properties", Tag::Int(1)),
+            ])),
+            None
+        );
         // An empty namespace reads as `minecraft:`, as `Identifier.parse` does.
         assert_eq!(
             block_state_parts(&s(":stone")),

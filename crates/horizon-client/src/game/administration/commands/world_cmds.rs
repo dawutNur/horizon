@@ -1241,14 +1241,16 @@ impl Game<'_> {
             // defaults; one whose codec refuses its options (and so would
             // draw nothing) is an error, as `ParticleArgument` reports it.
             _ => match opts.as_ref() {
-                None if !particle_needs_options(ty) => ParticleOptions::simple(ty),
+                None if options_text.is_empty() && !particle_needs_options(ty) => {
+                    ParticleOptions::simple(ty)
+                }
                 None => return Err(particle_invalid_options(&self.ui.registries, ty, &opts)),
+                // Options were given and the type's codec refuses them: no
+                // particle, whatever the type (`effect`'s all-optional codec
+                // included) -- never a default drawn as success.
                 Some(c) => match crate::game::potions::particle_options(ty, c) {
                     Some(options) => options,
-                    None if particle_needs_options(ty) => {
-                        return Err(particle_invalid_options(&self.ui.registries, ty, &opts));
-                    }
-                    None => ParticleOptions::simple(ty),
+                    None => return Err(particle_invalid_options(&self.ui.registries, ty, &opts)),
                 },
             },
         };

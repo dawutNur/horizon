@@ -337,11 +337,29 @@ fn particle_options_the_codec_refuses_fail_without_success() {
                 "particle minecraft:trail{target:[0.0,0.0,0.0],color:0,duration:0} 0.5 65.0 0.5",
                 "Can't parse particle options: Value must be within range [1;2147483647]: 0",
             ),
+            // SpellParticleOption's fields are all optional, but a present
+            // one its codec refuses is still an error, never a default.
+            (
+                "particle minecraft:effect{color:\"red\",power:1} 0.5 65.0 0.5",
+                "Can't parse particle options: Not a number",
+            ),
+            (
+                "particle minecraft:instant_effect{power:\"fast\"} 0.5 65.0 0.5",
+                "Can't parse particle options: Not a number",
+            ),
         ] {
             let (ok, told, made) = run(game, command);
             assert!(!ok, "{command}");
             assert_eq!(told, [message], "{command}");
             assert!(made.is_empty(), "{command} made a particle");
         }
+        // `FULL_CODEC` reads block properties as a string map: a non-string
+        // property value refuses the options instead of being dropped.
+        let (ok, _told, made) = run(
+            game,
+            "particle minecraft:block{block_state:{id:\"minecraft:oak_log\",properties:{axis:1}}} 0.5 65.0 0.5",
+        );
+        assert!(!ok);
+        assert!(made.is_empty(), "a dropped property made a particle");
     });
 }
