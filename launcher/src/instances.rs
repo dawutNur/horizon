@@ -316,7 +316,12 @@ impl Store {
             if buf.is_empty() {
                 return Err(format!("{}: expected a JSON object", path.display()));
             }
-            let ws = buf.iter().take_while(|b| b.is_ascii_whitespace()).count();
+            // JSON whitespace only: a form feed is not, and must not be
+            // consumed here for the parse below to then accept.
+            let ws = buf
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                .count();
             if ws == buf.len() {
                 reader.consume(ws);
                 continue;
@@ -574,6 +579,10 @@ fn list_with_packs(
     // One allocation for the result: growing by doubling would retain the
     // overshoot and hold the old and new buffers together at the last realloc.
     let mut out = Vec::with_capacity(1 + own.len() + ports.len() + packs.len());
+    // A manually created `instances/horizon` folder lists as an own instance
+    // with the default's id, so both entries share the one saved meta: the
+    // default clones it here and the own instance below takes it.
+    let shared_default = take && own.iter().any(|slug| slug.as_str() == DEFAULT);
     out.push(instance_at(
         store,
         DEFAULT.into(),
@@ -581,7 +590,7 @@ fn list_with_packs(
         Kind::Default,
         game_home.to_path_buf(),
         game_home.to_path_buf(),
-        take,
+        take && !shared_default,
     ));
     out.extend(own.into_iter().map(|slug| {
         let dir = game_home.join(OWN).join(&slug);
