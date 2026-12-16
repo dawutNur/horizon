@@ -13,12 +13,12 @@ pub mod device;
 /// A DualShock 4's output: its two handle motors (docs/controllers.md "Xbox One and DualShock 4
 /// output").
 pub mod dualshock;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod haptics;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 #[path = "haptics_stub.rs"]
 pub mod haptics;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod retry;
 pub mod trigger;
 /// An Xbox One pad's output: its two handle motors and its two impulse triggers

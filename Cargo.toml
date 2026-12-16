@@ -9,6 +9,7 @@ members = [
     "crates/horizon-hooks",
     "crates/horizon-mod-host",
     "crates/horizon-game",
+    "crates/horizon-android",
     "crates/horizon-official",
     "crates/horizon-heartbeat",
     "crates/horizon-name-tag",
@@ -184,6 +185,14 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The Android app's native library (tools/android_apk.py): the release build with whole-program LTO and
+# no symbols, as small as the game gets without giving up speed. Panics still unwind into the crash report.
+[profile.android]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 
 # Optimized but quick-to-link builds for iteration: cargo build --profile fast
 [profile.fast]

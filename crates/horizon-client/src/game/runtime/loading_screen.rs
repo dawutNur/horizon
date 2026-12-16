@@ -37,7 +37,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
         return result;
     }
     let mut app = app_hook::app_for(game);
-    let result = EventLoop::new()?.run_app(&mut app);
+    let result = horizon_client::window::event_loop()?.run_app(&mut app);
     game = app.into_game();
     narrator::stop();
     leave_fullscreen_after(&result, &mut game.settings);
@@ -108,6 +108,13 @@ impl Loading {
     }
     pub(super) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            // Back in the foreground (Android): a new surface on the window.
+            if let Some(renderer) = &mut self.renderer
+                && let Err(e) = renderer.regain_surface()
+            {
+                self.error = Some(e);
+                event_loop.exit();
+            }
             return;
         }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
@@ -480,6 +487,18 @@ impl ApplicationHandler for App {
         match self {
             App::Loading(loading) => loading.resumed(event_loop),
             App::Ready(game) => game.resumed(event_loop),
+        }
+    }
+    /// Android destroys the native window when the app leaves the foreground: the renderer lets
+    /// go of its surface until `resumed` brings the window back.
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => {
+                if let Some(renderer) = &mut loading.renderer {
+                    renderer.lose_surface();
+                }
+            }
+            App::Ready(game) => game.suspended(event_loop),
         }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

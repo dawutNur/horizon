@@ -671,6 +671,37 @@ pub fn fullscreen_request(
     }
 }
 
+/// The Android activity the game runs in, given once by the executable's `android_main` before the
+/// game starts: winit opens its event loop on it ([`event_loop`]).
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
+    std::sync::OnceLock::new();
+
+/// Give the event loops the Android activity to run in. A second call keeps the first.
+#[cfg(target_os = "android")]
+pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    let _ = ANDROID_APP.set(app);
+}
+
+/// The Android activity given to [`set_android_app`], if any: its files folders and the like.
+#[cfg(target_os = "android")]
+pub fn android_app() -> Option<&'static winit::platform::android::activity::AndroidApp> {
+    ANDROID_APP.get()
+}
+
+/// A new winit event loop. On Android it runs on the activity given to [`set_android_app`],
+/// which winit needs there; elsewhere it is `EventLoop::new()`.
+pub fn event_loop() -> Result<winit::event_loop::EventLoop<()>, winit::error::EventLoopError> {
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    let mut builder = winit::event_loop::EventLoop::builder();
+    #[cfg(target_os = "android")]
+    if let Some(app) = ANDROID_APP.get() {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        builder.with_android_app(app.clone());
+    }
+    builder.build()
+}
+
 /// The PNG the windows show as their icon, given once at startup by the layer that brands the
 /// game (the engine has none of its own).
 static ICON_PNG: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
