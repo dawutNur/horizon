@@ -778,6 +778,10 @@ repeatDelay:0.35
 repeatInterval:0.09
 bind_key.jump:east
 playInBackground:false
+lookCurve:standard
+verticalSpeed:1
+zoomSpeed:0.25
+swapSticks:false
 radialMode:hold
 radialStick:right
 bindLayout:2
@@ -792,6 +796,15 @@ Deadzones are radial (the stick's length, so diagonals aren't clipped) and the
 remaining range is rescaled to 0..1. Look uses a squared curve for precise
 aim near the centre, up to 200°/s yaw and 140°/s pitch at the default
 sensitivity, slower while scoping with a spyglass.
+
+General's **Advanced Look** group tunes that further, per player:
+
+- **Look Response Curve** (`lookCurve`): Linear (speed follows the tilt), Standard (the squared curve,
+  the default) or Precise (cubed, finer still near the centre). Every curve reaches full speed at full tilt.
+- **Vertical Look Speed** (`verticalSpeed`): pitch speed as a share of yaw speed, 25% to 200%, by default 100%.
+- **Zoomed Look Speed** (`zoomSpeed`): the share of the speed kept while scoping, 10% to 100%, by default 25%.
+- **Swap Sticks** (`swapSticks`): the left stick looks and the right stick moves, in play and in menus,
+  for left-handed players. Buttons, stick clicks included, stay where the bindings put them.
 
 ## Playing in the background
 

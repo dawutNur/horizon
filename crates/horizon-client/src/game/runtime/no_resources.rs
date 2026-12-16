@@ -42,7 +42,7 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
         error: None,
     };
 
-    EventLoop::new()?.run_app(&mut app)?;
+    horizon_client::window::event_loop()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
@@ -101,6 +101,13 @@ impl Missing {
 impl ApplicationHandler for Missing {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            // Back in the foreground (Android): a new surface on the window.
+            if let Some(renderer) = &mut self.renderer
+                && let Err(e) = renderer.regain_surface()
+            {
+                self.error = Some(e);
+                event_loop.exit();
+            }
             return;
         }
         let attributes =
@@ -136,6 +143,11 @@ impl ApplicationHandler for Missing {
         }
     }
 
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.lose_surface();
+        }
+    }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(window) = self.window.clone().filter(|w| w.id() == id) else {
             return;

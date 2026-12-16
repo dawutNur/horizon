@@ -1,32 +1,33 @@
 //! The pad over hidapi and Windows.Gaming.Input, and the thread that writes to it: writes block
 //! (a Bluetooth report can take milliseconds), so the game only hands over what the pad should
 //! do.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::dualshock;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::retry::{RETRY_INTERVAL, RetryBudget};
 #[cfg(windows)]
 use crate::xbox::wgi;
 use crate::xbox::{Motors, Target};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::xbox::{bluetooth, is_xbox_one, magnitude, usb};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use hidapi::{BusType, HidApi, HidDevice, HidError};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::fmt;
 use std::sync::Arc;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::Duration;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::time::Instant;
 
 /// Why a pad could not take a report.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[derive(Debug)]
 pub enum Error {
     /// hidapi refused the report: a pad that went away, an endpoint another process holds.
@@ -36,7 +37,7 @@ pub enum Error {
     Wgi(windows::core::Error),
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -47,13 +48,13 @@ impl fmt::Display for Error {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl std::error::Error for Error {}
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl From<HidError> for Error {
     fn from(e: HidError) -> Self {
         Error::Hid(e)
@@ -74,6 +75,7 @@ pub enum Transport {
 }
 
 /// Which pad a [`Xbox`] drives, and so which reports it writes.
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Frame {
     /// An Xbox One pad's GIP reports (SDL's `SDL_hidapi_xboxone.c`), or Windows.Gaming.Input.
@@ -91,7 +93,7 @@ pub fn output_supported(transport: Transport) -> bool {
 }
 
 /// An open pad the output drives itself: its HID endpoint, or Windows.Gaming.Input on Windows.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub struct Xbox {
     backend: Backend,
     transport: Transport,
@@ -105,7 +107,7 @@ pub struct Xbox {
 /// A clone takes the USB effect offsets instead, but Windows refuses a report ID the pad's
 /// Bluetooth collection doesn't declare (`ERROR_INVALID_PARAMETER`), so which packet carries them
 /// differs: most clones declare 0x11 like Sony's, some declare 0x05.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Report {
     /// Sony's 0x11 report, effect at 6: [`dualshock::bluetooth`].
@@ -118,14 +120,14 @@ enum Report {
     Usb,
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 enum Backend {
     Hid(HidDevice),
     #[cfg(windows)]
     Wgi(wgi::Pad),
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl Xbox {
     /// The pad `target` names, on the link it is on. Windows.Gaming.Input says which link the
     /// pad is on: a wired pad goes through it (its HID endpoint takes no report), and a paired
@@ -424,7 +426,7 @@ fn send_bluetooth<E: std::fmt::Display>(
 }
 
 /// Everywhere else the interrupt-out pipe is the path hidapi and SDL take, and it delivers.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios", target_os = "android")))]
 fn write_bluetooth(device: &HidDevice, report: &[u8]) -> std::result::Result<(), HidError> {
     device.write(report).map(|_| ())
 }
@@ -501,6 +503,7 @@ fn probe_write(
 /// carries output. A DualShock 4 on Bluetooth also gets a line naming the pad, whether it lists a
 /// serial, and which report it was given: that is the question a "no vibration over Bluetooth"
 /// report turns on.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn log_open(info: &hidapi::DeviceInfo, frame: Frame, transport: Transport, report: Report) {
     if std::env::var_os("HORIZON_CONTROLLER_LOG").is_none() {
         return;
@@ -549,6 +552,7 @@ fn log_open(info: &hidapi::DeviceInfo, frame: Frame, transport: Transport, repor
 /// pads list theirs. A pad that lists none is one of the clones that only know the USB report,
 /// which is where Windows lists it as a generic "HID-compliant game controller". A pad that
 /// copies a serial too is why `HORIZON_CONTROLLER_REPORT` exists.
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 fn is_sonys_dualshock(serial: Option<&str>) -> bool {
     serial.is_some_and(|serial| {
         let digits: Vec<char> = serial.chars().filter(char::is_ascii_hexdigit).collect();
@@ -561,7 +565,7 @@ pub type Rumble = Vec<(Motors, Duration)>;
 
 // On iOS no thread reads the queue (the Link never opens); the variants stay so the
 // Link's API is the same everywhere.
-#[cfg_attr(target_os = "ios", allow(dead_code))]
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 enum Message {
     Rumble(Rumble),
     /// The lightbar's colour (a DualShock 4's); `None` stops setting one.
@@ -581,7 +585,7 @@ pub struct Link {
 impl Link {
     /// Start the thread and look for the pad `target` names. Where the output is turned off
     /// ([`crate::output_allowed`]) no thread starts and the Link stays closed.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub fn start(target: Target) -> Link {
         if !crate::output_allowed() {
             return Link::closed();
@@ -602,7 +606,7 @@ impl Link {
     }
 
     /// No output on iOS: hidapi has no backend there. The Link never opens.
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     pub fn start(_target: Target) -> Link {
         Link::closed()
     }
@@ -661,10 +665,10 @@ impl Drop for Link {
 
 /// Looks for the pad this many times, a second apart, after a scan finds nothing (its hidraw
 /// node may appear after the controller does).
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const SCAN_TRIES: u32 = 5;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 struct Writer {
     api: Option<HidApi>,
     pad: Option<Box<dyn Handle>>,
@@ -686,19 +690,19 @@ struct Writer {
 
 /// What the writer needs from an open pad. It is a trait so the state machine can be tested
 /// without hardware.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 trait Handle: Send {
     fn write(&mut self, motors: Motors, light: Option<[u8; 3]>) -> std::result::Result<(), String>;
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl Handle for Xbox {
     fn write(&mut self, motors: Motors, light: Option<[u8; 3]>) -> std::result::Result<(), String> {
         Xbox::write(self, motors, light).map_err(|e| e.to_string())
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl Writer {
     fn new(open: Arc<AtomicU8>, target: Target) -> Self {
         Writer {
@@ -876,7 +880,7 @@ impl Writer {
     }
 }
 
-#[cfg(all(test, not(target_os = "ios")))]
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
 mod tests {
     use super::*;
 

@@ -527,7 +527,13 @@ impl Game<'_> {
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
         // The on-screen touch controls play as one more pad.
         let touch = self.touch_poll();
-        let mut state = hardware.merge(&self.pad.injected).merge(&touch);
+        let mut state = hardware.merge(&self.pad.injected);
+        // Left-handed: everything downstream (moving, looking, menus) reads the controller's
+        // sticks swapped. The touch sticks keep their own places on screen.
+        if self.settings.controller.swap_sticks {
+            std::mem::swap(&mut state.left, &mut state.right);
+        }
+        let mut state = state.merge(&touch);
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }

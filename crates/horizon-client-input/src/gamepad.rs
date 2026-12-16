@@ -684,6 +684,49 @@ impl GlyphStyle {
     }
 }
 
+/// How the right stick's tilt becomes turning speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LookCurve {
+    /// Speed follows the tilt: half way turns at half speed.
+    Linear,
+    /// Speed follows the tilt squared: gentle near the centre, full at the edge.
+    #[default]
+    Standard,
+    /// Speed follows the tilt cubed: finer still near the centre, for aiming.
+    Precise,
+}
+impl LookCurve {
+    pub const ALL: [LookCurve; 3] = [LookCurve::Linear, LookCurve::Standard, LookCurve::Precise];
+    pub fn name(self) -> &'static str {
+        match self {
+            LookCurve::Linear => "linear",
+            LookCurve::Standard => "standard",
+            LookCurve::Precise => "precise",
+        }
+    }
+    /// Reads a name; anything else is the standard curve.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "linear" => LookCurve::Linear,
+            "precise" => LookCurve::Precise,
+            _ => LookCurve::Standard,
+        }
+    }
+    /// The share of full speed at `tilt` (0..1, past the dead zone).
+    pub fn speed(self, tilt: f32) -> f32 {
+        match self {
+            LookCurve::Linear => tilt,
+            LookCurve::Standard => tilt * tilt,
+            LookCurve::Precise => tilt * tilt * tilt,
+        }
+    }
+}
+
+/// The range of [`PadSettings::vertical_speed`]: a quarter to twice the horizontal speed.
+pub const VERTICAL_SPEED_RANGE: (f32, f32) = (0.25, 2.0);
+/// The range of [`PadSettings::zoom_speed`].
+pub const ZOOM_SPEED_RANGE: (f32, f32) = (0.1, 1.0);
+
 /// How much the gameplay guide says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GuideDetail {
@@ -795,6 +838,14 @@ pub struct PadSettings {
     pub look_sensitivity: f32,
     pub invert_x: bool,
     pub invert_y: bool,
+    /// How the right stick's tilt becomes turning speed.
+    pub look_curve: LookCurve,
+    /// Up and down turn at this share of the left and right speed ([`VERTICAL_SPEED_RANGE`]).
+    pub vertical_speed: f32,
+    /// The turning speed while zoomed in with a spyglass or scope ([`ZOOM_SPEED_RANGE`]).
+    pub zoom_speed: f32,
+    /// The left stick looks and the right stick moves, for left-handed players.
+    pub swap_sticks: bool,
     pub move_deadzone: f32,
     pub look_deadzone: f32,
     pub trigger_threshold: f32,
@@ -851,6 +902,10 @@ impl Default for PadSettings {
             look_sensitivity: 0.5,
             invert_x: false,
             invert_y: false,
+            look_curve: LookCurve::Standard,
+            vertical_speed: 1.0,
+            zoom_speed: 0.25,
+            swap_sticks: false,
             move_deadzone: 0.15,
             look_deadzone: 0.12,
             trigger_threshold: 0.4,
@@ -926,6 +981,16 @@ impl PadSettings {
                 "lookSensitivity" => s.look_sensitivity = unit(s.look_sensitivity),
                 "invertX" => s.invert_x = flag(s.invert_x),
                 "invertY" => s.invert_y = flag(s.invert_y),
+                "lookCurve" => s.look_curve = LookCurve::parse(value),
+                "verticalSpeed" => {
+                    let (min, max) = VERTICAL_SPEED_RANGE;
+                    s.vertical_speed = bounded(s.vertical_speed, min, max)
+                }
+                "zoomSpeed" => {
+                    let (min, max) = ZOOM_SPEED_RANGE;
+                    s.zoom_speed = bounded(s.zoom_speed, min, max)
+                }
+                "swapSticks" => s.swap_sticks = flag(s.swap_sticks),
                 "moveDeadzone" => s.move_deadzone = unit(s.move_deadzone).min(DEADZONE_MAX),
                 "lookDeadzone" => s.look_deadzone = unit(s.look_deadzone).min(DEADZONE_MAX),
                 "triggerThreshold" => {
@@ -1075,6 +1140,13 @@ impl PadSettings {
         text.push_str(&format!(
             "playInBackground:{}\n",
             bool_text(self.play_in_background)
+        ));
+        text.push_str(&format!(
+            "lookCurve:{}\nverticalSpeed:{}\nzoomSpeed:{}\nswapSticks:{}\n",
+            self.look_curve.name(),
+            self.vertical_speed,
+            self.zoom_speed,
+            bool_text(self.swap_sticks)
         ));
         text.push_str(&format!(
             "radialMode:{}\nradialStick:{}\n",
@@ -1290,14 +1362,14 @@ pub fn look_delta(
     if len == 0.0 {
         return (0.0, 0.0);
     }
-    // The vector already has length `len`: scaling by it squares the tilt.
-    let curve = len;
-    let speed = settings.look_sensitivity * 2.0 * if scoping { 0.25 } else { 1.0 };
+    // The vector already has length `len`: scaling it by `curve / len` gives it the curve's.
+    let curve = settings.look_curve.speed(len) / len;
+    let speed = settings.look_sensitivity * 2.0 * if scoping { settings.zoom_speed } else { 1.0 };
     let x = v[0] * curve * if settings.invert_x { -1.0 } else { 1.0 };
     let y = v[1] * curve * if settings.invert_y { -1.0 } else { 1.0 };
     (
         x * YAW_SPEED * speed * seconds,
-        -y * PITCH_SPEED * speed * seconds,
+        -y * PITCH_SPEED * speed * settings.vertical_speed * seconds,
     )
 }
 
@@ -2670,6 +2742,74 @@ bind_key.hotbar.2:north
         );
         assert_eq!(look_delta([0.05, 0.05], &s, 1.0, false), (0.0, 0.0));
         assert!(look_delta([1.0, 0.0], &s, 1.0, true).0 < YAW_SPEED * 0.5);
+    }
+
+    #[test]
+    fn the_advanced_look_settings_shape_the_turn() {
+        let s = PadSettings::default();
+        // Half way past a zero dead zone, so the tilt is exactly a half.
+        let half = |settings: &PadSettings| {
+            let settings = PadSettings {
+                look_deadzone: 0.0,
+                ..settings.clone()
+            };
+            look_delta([0.5, 0.0], &settings, 1.0, false).0 / YAW_SPEED
+        };
+        for (curve, share) in [
+            (LookCurve::Linear, 0.5),
+            (LookCurve::Standard, 0.25),
+            (LookCurve::Precise, 0.125),
+        ] {
+            let got = half(&PadSettings {
+                look_curve: curve,
+                ..s.clone()
+            });
+            assert!((got - share).abs() < 1e-5, "{curve:?}: {got}");
+        }
+        // Every curve still turns at full speed at full tilt.
+        for curve in LookCurve::ALL {
+            let full = PadSettings {
+                look_curve: curve,
+                ..s.clone()
+            };
+            assert!((look_delta([1.0, 0.0], &full, 1.0, false).0 - YAW_SPEED).abs() < 1e-3);
+        }
+        let slow_pitch = PadSettings {
+            vertical_speed: 0.5,
+            ..s.clone()
+        };
+        let (yaw, pitch) = look_delta([1.0, 1.0], &slow_pitch, 1.0, false);
+        let (yaw_before, pitch_before) = look_delta([1.0, 1.0], &s, 1.0, false);
+        assert_eq!(
+            yaw, yaw_before,
+            "the vertical speed leaves left and right alone"
+        );
+        assert!((pitch - pitch_before * 0.5).abs() < 1e-3);
+        let zoom = PadSettings {
+            zoom_speed: 1.0,
+            ..s.clone()
+        };
+        assert_eq!(
+            look_delta([1.0, 0.0], &zoom, 1.0, true),
+            look_delta([1.0, 0.0], &zoom, 1.0, false),
+            "a full zoom speed turns as fast zoomed in as out"
+        );
+    }
+
+    #[test]
+    fn the_advanced_look_settings_round_trip_and_stay_in_range() {
+        let set = PadSettings {
+            look_curve: LookCurve::Precise,
+            vertical_speed: 1.5,
+            zoom_speed: 0.6,
+            swap_sticks: true,
+            ..PadSettings::default()
+        };
+        assert_eq!(PadSettings::parse(&set.serialize()), set);
+        let wild = PadSettings::parse("lookCurve:spiral\nverticalSpeed:9\nzoomSpeed:NaN\n");
+        assert_eq!(wild.look_curve, LookCurve::Standard);
+        assert_eq!(wild.vertical_speed, VERTICAL_SPEED_RANGE.1);
+        assert_eq!(wild.zoom_speed, 0.25);
     }
 
     #[test]
